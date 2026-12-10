@@ -24,11 +24,9 @@ This repo is a Claude Code plugin (`session-inbox`) and its own plugin marketpla
 
 1. **Install the plugin.** In any Claude Code session:
    ```
-   /plugin marketplace add bluzername/session-inbox
+   /plugin install session-inbox --marketplace bluzername/session-inbox
    ```
-   ```
-   /plugin install session-inbox@session-inbox
-   ```
+   On Claude Code older than 2.1.275, use two steps: `/plugin marketplace add bluzername/session-inbox`, then `/plugin install session-inbox@session-inbox`.
    Sessions you start (or resume) after this are tracked. Already-running sessions are picked up the next time their process restarts.
 2. **Run `/session-inbox`** in a new session. Claude checks Python and the hooks, then walks you through the app.
 3. **Install the app:** open the Session Inbox artifact link in the Claude desktop app, click **Install as app**, open **Session Inbox** from `~/Applications/Claude Apps/` and click **Allow access**. It asks for full access (to read `~/.claude/attention` and run `/usr/bin/open`), the menu bar item, notifications and shortcuts.
