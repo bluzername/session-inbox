@@ -1,0 +1,276 @@
+#!/usr/bin/env python3
+"""attn-hook: Claude Code hook that tracks which sessions are waiting for you.
+
+Reads one hook event (JSON) on stdin and writes/updates/deletes
+~/.claude/attention/sessions/<session_id>.json.
+
+Rules: stdlib only, no network, no credentials, never prints to stdout,
+always exits 0. Python 3.9+ compatible (the installer picks the fastest
+interpreter it can find and writes it into the hook command).
+"""
+import json
+import os
+import sys
+import time
+
+HOME = os.path.expanduser("~")
+BASE = os.path.join(HOME, ".claude", "attention")
+SESSIONS = os.path.join(BASE, "sessions")
+DESKTOP_ROOT = os.path.join(HOME, "Library", "Application Support", "Claude", "claude-code-sessions")
+DEBUG_FLAG = os.path.join(BASE, "debug")          # touch this file to log raw events
+DEBUG_LOG = os.path.join(BASE, "debug.log")
+
+ATTENTION = ("waiting", "needs_approval", "error")
+# SessionEnd reasons that mean "this conversation is really over".
+FINAL_END_REASONS = ("clear", "logout", "prompt_input_exit")
+
+
+def now_iso():
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime()) + "Z"
+
+
+def first_line(s, n=120):
+    s = (s or "").strip()
+    if not s:
+        return ""
+    line = s.splitlines()[0].strip()
+    return line if len(line) <= n else line[: n - 1] + "…"
+
+
+def snippet(s, n=200):
+    s = " ".join((s or "").split())
+    return s if len(s) <= n else s[: n - 1] + "…"
+
+
+def git_branch(cwd):
+    """Read .git/HEAD directly (no subprocess). Handles worktrees (.git file)."""
+    try:
+        d = cwd
+        for _ in range(40):
+            g = os.path.join(d, ".git")
+            if os.path.isdir(g):
+                head = os.path.join(g, "HEAD")
+                break
+            if os.path.isfile(g):
+                with open(g) as f:
+                    gd = f.read().strip()
+                if gd.startswith("gitdir:"):
+                    gd = gd[7:].strip()
+                    if not os.path.isabs(gd):
+                        gd = os.path.join(d, gd)
+                    head = os.path.join(gd, "HEAD")
+                    break
+                return ""
+            parent = os.path.dirname(d)
+            if parent == d:
+                return ""
+            d = parent
+        else:
+            return ""
+        with open(head) as f:
+            ref = f.read().strip()
+        if ref.startswith("ref: refs/heads/"):
+            return ref[16:]
+        return ref[:8]  # detached
+    except Exception:
+        return ""
+
+
+def find_desktop(session_id):
+    """Return (desktop_id, title) for the desktop-app session whose CLI id is
+    session_id, by a byte scan of the desktop's per-session records (read only)."""
+    needles = (
+        ('"cliSessionId":"%s"' % session_id).encode(),
+        ('"lastAssistantCliSessionId":"%s"' % session_id).encode(),
+    )
+    try:
+        accounts = os.listdir(DESKTOP_ROOT)
+    except OSError:
+        return None, None
+    for a in accounts:
+        pa = os.path.join(DESKTOP_ROOT, a)
+        try:
+            orgs = os.listdir(pa)
+        except OSError:
+            continue
+        for o in orgs:
+            po = os.path.join(pa, o)
+            try:
+                names = os.listdir(po)
+            except OSError:
+                continue
+            for n in names:
+                if not (n.startswith("local_") and n.endswith(".json")):
+                    continue
+                p = os.path.join(po, n)
+                try:
+                    with open(p, "rb") as f:
+                        b = f.read()
+                except OSError:
+                    continue
+                if needles[0] in b or needles[1] in b:
+                    try:
+                        rec = json.loads(b)
+                        return rec.get("sessionId") or n[:-5], rec.get("title") or None
+                    except Exception:
+                        return n[:-5], None
+    return None, None
+
+
+def write_atomic(path, data):
+    tmp = "%s.tmp.%d" % (path, os.getpid())
+    with open(tmp, "w") as f:
+        json.dump(data, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, path)
+
+
+def main():
+    raw = sys.stdin.read()
+    if os.path.exists(DEBUG_FLAG):
+        try:
+            with open(DEBUG_LOG, "a") as f:
+                envs = " ".join(f"{k}={os.environ.get(k, '-')}" for k in ("CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SESSION_ATTENDED"))
+                f.write(time.strftime("%H:%M:%S ") + envs + " " + raw.strip() + "\n")
+        except Exception:
+            pass
+    ev = json.loads(raw)
+    sid = ev.get("session_id") or ""
+    # session ids are UUIDs; refuse anything that could escape the folder
+    if not sid or not all(c.isalnum() or c in "-_" for c in sid) or len(sid) > 100:
+        return
+    name = ev.get("hook_event_name") or ""
+    if name in ("SubagentStop", "SessionStart"):
+        return  # must not change state
+    # Headless runs (claude -p, SDK scripts, tool probes) have nobody to reply
+    # to them. Claude Code marks them CLAUDE_CODE_SESSION_ATTENDED=0; desktop
+    # and interactive terminal sessions are 1 (or unset on older versions).
+    if os.environ.get("CLAUDE_CODE_SESSION_ATTENDED") == "0":
+        try:
+            os.remove(os.path.join(SESSIONS, sid + ".json"))
+        except OSError:
+            pass
+        return
+
+    os.makedirs(SESSIONS, exist_ok=True)
+    path = os.path.join(SESSIONS, sid + ".json")
+    try:
+        with open(path) as f:
+            st = json.load(f)
+    except Exception:
+        st = None
+
+    if name == "SessionEnd":
+        if st is None:
+            return
+        reason = ev.get("reason") or ""
+        # The desktop app ends idle CLI processes (reason "other") while the
+        # session is still in the sidebar waiting for a reply: keep those.
+        if st.get("status") in ATTENTION and reason not in FINAL_END_REASONS:
+            st["ended"] = True
+            st["pid"] = None
+            if st.get("status") == "needs_approval":
+                st["status"] = "waiting"  # the prompt died with the process
+            # Keep "updated": the process exit is not new activity (the app
+            # quitting must not reset the inbox's hide-after clock).
+            write_atomic(path, st)
+        else:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+        return
+
+    ntype = ev.get("notification_type") or ev.get("matcher") or ""
+    if name in ("UserPromptSubmit", "PreToolUse", "PostToolUse"):
+        new = "working"
+    elif name == "PermissionRequest" or (name == "Notification" and ntype == "permission_prompt"):
+        new = "needs_approval"
+    elif name == "Stop":
+        new = "waiting"
+    elif name == "Notification" and ntype == "idle_prompt":
+        new = "waiting"
+    elif name == "StopFailure":
+        new = "error"
+    else:
+        return  # unknown event / other notification types: ignore
+
+    t = now_iso()
+    cwd = ev.get("cwd") or (st or {}).get("cwd") or ""
+    if st is None:
+        st = {
+            "session_id": sid,
+            "desktop_id": None,
+            "title": None,
+            "cwd": cwd,
+            "project": os.path.basename(cwd.rstrip("/")) if cwd else "",
+            "git_branch": "",
+            "status": None,
+            "since": t,
+            "updated": t,
+            "message": "",
+            "transcript_path": ev.get("transcript_path") or "",
+            "pid": None,
+        }
+
+    old = st.get("status")
+    # Cheap path: tool calls while already working -> nothing to update often.
+    if new == "working" and old == "working" and name != "UserPromptSubmit":
+        try:
+            if time.time() - os.path.getmtime(path) < 30:
+                return
+        except OSError:
+            pass
+
+    # Title: desktop sidebar title > hook session_title > first prompt line.
+    if not st.get("desktop_id"):
+        did, dtitle = find_desktop(sid)
+        if did:
+            st["desktop_id"] = did
+            if dtitle:
+                st["title"] = dtitle
+    if ev.get("session_title"):
+        st["title"] = ev["session_title"]
+    if name == "UserPromptSubmit" and not st.get("title"):
+        st["title"] = first_line(ev.get("prompt"))
+
+    if cwd and cwd != st.get("cwd"):
+        st["cwd"] = cwd
+        st["project"] = os.path.basename(cwd.rstrip("/"))
+    if name in ("UserPromptSubmit", "Stop") or not st.get("git_branch"):
+        st["git_branch"] = git_branch(cwd) if cwd else ""
+    if ev.get("transcript_path"):
+        st["transcript_path"] = ev["transcript_path"]
+
+    # Keep `since` when the state doesn't really change (idle_prompt after Stop).
+    if new != old:
+        st["since"] = t
+    st["status"] = new
+    st["updated"] = t
+    st["ended"] = False
+    st["pid"] = os.getppid()
+
+    if new == "needs_approval":
+        tool = ev.get("tool_name") or ""
+        msg = ev.get("message") or ""
+        if not msg and tool:
+            ti = ev.get("tool_input") or {}
+            detail = ti.get("command") or ti.get("file_path") or ti.get("url") or ""
+            msg = "Approve %s%s" % (tool, (": " + str(detail)) if detail else "")
+        st["message"] = snippet(msg)
+    elif new == "waiting":
+        if name == "Stop":
+            st["message"] = snippet(ev.get("last_assistant_message"))
+    elif new == "error":
+        st["message"] = snippet(ev.get("error") or ev.get("message") or ev.get("reason") or "Turn failed")
+    else:
+        st["message"] = ""
+
+    write_atomic(path, st)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception:
+        pass
+    sys.exit(0)

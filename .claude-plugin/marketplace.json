@@ -1,0 +1,12 @@
+{
+  "name": "session-inbox",
+  "owner": { "name": "Evyatar Bluzer" },
+  "description": "Session Inbox for Claude desktop Code sessions",
+  "plugins": [
+    {
+      "name": "session-inbox",
+      "source": "./",
+      "description": "Menu-bar inbox of Claude Code sessions waiting for you; click to jump to one."
+    }
+  ]
+}

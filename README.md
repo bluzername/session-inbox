@@ -1,0 +1,85 @@
+# Session Inbox
+
+See which Claude Code sessions in the Claude desktop app are waiting for you, and jump to one with a click. Mac only.
+
+```
+desktop Code sessions ──plugin hooks──▶ bin/attn-hook ──▶ ~/.claude/attention/sessions/<id>.json ──▶ Session Inbox app (menu bar)
+                                                                                              └──▶ SwiftBar plugin (fallback)
+```
+
+This repo is a Claude Code plugin (`session-inbox`) and its own plugin marketplace.
+
+| Path | What it is |
+|---|---|
+| `.claude-plugin/` | Plugin manifest and marketplace |
+| `hooks/hooks.json` | Registers `bin/attn-hook` for the 8 events it tracks |
+| `bin/attn-hook` | Hook script: stdlib Python 3.9+, no network, ~40 ms per event, always exits 0 |
+| `skills/session-inbox/` | `/session-inbox`: guided setup, checks and troubleshooting |
+| `session-inbox.html` | Source of the Session Inbox app |
+| `swiftbar/attn.2s.py` | Optional SwiftBar plugin reading the same folder |
+| `uninstall.sh` | Removes the pre-plugin manual hook from `~/.claude/settings.json` |
+| `FINDINGS.md` | What was verified, and how |
+
+## Setup (about 2 minutes)
+
+1. **Install the plugin.** In any Claude Code session:
+   ```
+   /plugin marketplace add bluzername/session-inbox
+   ```
+   ```
+   /plugin install session-inbox@session-inbox
+   ```
+   Sessions you start (or resume) after this are tracked. Already-running sessions are picked up the next time their process restarts.
+2. **Run `/session-inbox`** in a new session. Claude checks Python and the hooks, then walks you through the app.
+3. **Install the app:** open the Session Inbox artifact link in the Claude desktop app, click **Install as app**, open **Session Inbox** from `~/Applications/Claude Apps/` and click **Allow access**. It asks for full access (to read `~/.claude/attention` and run `/usr/bin/open`), the menu bar item, notifications and shortcuts.
+4. **Optional:** ask `/session-inbox` to start Claude and the app at login, or to set up SwiftBar instead of the app.
+
+When a new version of the app is published, it shows "This app has a new version". Click **Reload**.
+
+**If the app says full access is unavailable:** the claude.ai organization has "Allow artifact apps full access to the computer" turned off.
+
+## Using it
+
+- **Menu bar:** the number of sessions waiting for you. The icon turns red when one needs approval. Click it for the list; pick a row to open that session.
+- **Window** (⌥⌘J): rows sorted by needs approval, then error, then waiting, oldest first. Each row shows the title, project · branch, how long it has waited, and the last message. **Hide** clears a row until the session's next event. Working sessions sit in a collapsed **Working (n)** section.
+- **⌥⌘K** opens the session that has waited longest.
+- **Notifications** fire when a session has been waiting for 20 s (change this in Settings), so you aren't pinged while you're already in it. Several at once become one notification.
+- **Settings and diagnostics:** notification delay, hide-after hours (12 h by default), link format, app version (warns if it isn't the tested 6.28899.6), hook installed, watcher status, permissions.
+- **Terminal CLI sessions** show too, marked `(terminal)`. Clicking one copies a `claude --resume` command.
+
+## Verify it works
+
+```bash
+ls ~/.claude/attention/sessions/
+```
+```bash
+jq '{status, title, desktop_id, since}' ~/.claude/attention/sessions/*.json
+```
+
+1. Send a prompt in any desktop session. Its file shows `"status": "working"`.
+2. Let it finish. Within about 2 s it shows `"waiting"`, the menu-bar count goes up, and the row appears.
+3. Click the row. The desktop app comes forward on that session.
+4. Reply. The row leaves the inbox.
+
+To record raw hook payloads, for example to confirm permission-prompt events:
+```bash
+touch ~/.claude/attention/debug
+```
+Then read `~/.claude/attention/debug.log`. It contains your prompts, so turn it off afterwards:
+```bash
+rm ~/.claude/attention/debug ~/.claude/attention/debug.log
+```
+
+## Uninstall
+
+1. `/plugin uninstall session-inbox`
+2. Delete `~/Applications/Claude Apps/Session Inbox.app` and its Login Item, if you added one.
+3. Optionally `rm -rf ~/.claude/attention`.
+
+If you set this up before the plugin existed (with `install.sh`), run `./uninstall.sh` once: it removes only those old hook entries from `settings.json` (backup first), so events don't run twice.
+
+## Limits
+
+- `claude://` routes and the desktop's session records are undocumented and may change with any app update. See `FINDINGS.md`.
+- Clicking a macOS notification can't open a specific session, because the artifact API has no notification click handler. Use ⌥⌘K or the menu.
+- The installed app needs you online and signed in to Claude. The hook keeps recording offline.

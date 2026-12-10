@@ -1,0 +1,654 @@
+<title>Session Inbox</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<script type="application/json" id="claude-artifacts-manifest">{"permissions": ["full-access", "menu-bar", "notifications", "shortcuts"]}</script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap">
+<style>
+/* Layout: a narrow status-app window. Sticky title strip, prioritized queue, collapsed working list, settings + diagnostics drawer. */
+:root {
+  --bg: #f5f6f8;
+  --surface: #ffffff;
+  --fg: #1b1f27;
+  --muted: #5f6878;
+  --line: #e1e4ea;
+  --accent: #3d5afe;
+  --approval: #d9412b;
+  --error: #b7791f;
+  --waiting: #2f6fde;
+  --working: #8a93a3;
+  --hover: #eef1f6;
+  --font-ui: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif;
+  --font-data: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #14171d; --surface: #1c2028; --fg: #e6e9ef; --muted: #98a1b2; --line: #2b313c;
+    --accent: #8197ff; --approval: #ff6b55; --error: #e0a43a; --waiting: #6aa2ff; --working: #6f7889; --hover: #242a34;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #14171d; --surface: #1c2028; --fg: #e6e9ef; --muted: #98a1b2; --line: #2b313c;
+  --accent: #8197ff; --approval: #ff6b55; --error: #e0a43a; --waiting: #6aa2ff; --working: #6f7889; --hover: #242a34;
+  color-scheme: dark;
+}
+html, body { height: 100%; }
+body { background: var(--bg); color: var(--fg); font-family: var(--font-ui); font-size: 13px; line-height: 1.4; }
+body::before { content: ""; position: fixed; inset: 0 0 auto; height: env(safe-area-inset-top, 0px); z-index: 10; background: var(--bg); }
+.wrap { padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px)); padding-block: 0 24px; max-width: 640px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+header { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 5; background: var(--bg); padding-block: 14px 10px; display: flex; align-items: baseline; gap: 10px; border-bottom: 1px solid var(--line); app-region: drag; }
+body.app header { padding-top: 34px; }
+header h1 { font-size: 15px; font-weight: 600; margin: 0; letter-spacing: 0.01em; }
+header .summary { color: var(--muted); font-size: 12px; flex: 1; min-width: 0; }
+header button { app-region: no-drag; }
+button { font: inherit; color: inherit; background: none; border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; cursor: pointer; }
+button:hover { background: var(--hover); }
+button:focus-visible, .row:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+.banner { border: 1px solid var(--line); background: var(--surface); border-radius: 8px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
+.banner p { margin: 0; color: var(--muted); }
+.banner .actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.section-label { font-size: 11px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); margin: 0; }
+.queue { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); overflow: hidden; }
+.queue:empty { display: none; }
+.row { display: grid; grid-template-columns: 4px 1fr auto; gap: 0 12px; align-items: stretch; padding: 0; border-top: 1px solid var(--line); cursor: pointer; text-align: left; }
+.row:first-child { border-top: 0; }
+.row:hover { background: var(--hover); }
+.stripe { background: var(--working); }
+.row[data-status="needs_approval"] .stripe { background: var(--approval); }
+.row[data-status="error"] .stripe { background: var(--error); }
+.row[data-status="waiting"] .stripe { background: var(--waiting); }
+.body { padding: 10px 0; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.line1 { display: flex; gap: 8px; align-items: baseline; min-width: 0; }
+.title { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.chip { font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.06em; flex: none; }
+.row[data-status="needs_approval"] .chip { color: var(--approval); }
+.row[data-status="error"] .chip { color: var(--error); }
+.row[data-status="waiting"] .chip { color: var(--waiting); }
+.row[data-status="working"] .chip { color: var(--working); }
+.meta { font-family: var(--font-data); font-size: 11.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.msg { color: var(--muted); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
+.side { display: flex; flex-direction: column; align-items: flex-end; justify-content: space-between; padding: 10px 12px 10px 0; gap: 6px; }
+.age { font-family: var(--font-data); font-size: 12px; font-variant-numeric: tabular-nums; color: var(--fg); white-space: nowrap; }
+.dismiss { border: 0; padding: 2px 6px; color: var(--muted); font-size: 11px; }
+.empty { border: 1px dashed var(--line); border-radius: 8px; padding: 22px 14px; text-align: center; color: var(--muted); }
+.empty strong { display: block; color: var(--fg); font-weight: 500; margin-bottom: 4px; }
+details { border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
+details > summary { padding: 9px 12px; cursor: pointer; color: var(--muted); list-style: none; display: flex; justify-content: space-between; }
+details > summary::-webkit-details-marker { display: none; }
+details[open] > summary { border-bottom: 1px solid var(--line); }
+details .queue { border: 0; border-radius: 0; }
+.grid { display: grid; grid-template-columns: max-content 1fr; gap: 6px 14px; padding: 12px; align-items: center; }
+.grid label, .grid dt { color: var(--muted); }
+.grid dd { margin: 0; font-family: var(--font-data); font-size: 12px; overflow-wrap: anywhere; min-width: 0; }
+.grid input[type=number], .grid select { font: inherit; padding: 3px 6px; border: 1px solid var(--line); border-radius: 5px; background: var(--bg); color: var(--fg); width: 9em; }
+.warn { color: var(--error); }
+.toast { position: fixed; left: 50%; bottom: calc(16px + env(safe-area-inset-bottom, 0px)); transform: translateX(-50%); background: var(--fg); color: var(--bg); padding: 7px 12px; border-radius: 6px; font-size: 12px; max-width: calc(100% - 32px); }
+kbd { font-family: var(--font-data); font-size: 11px; border: 1px solid var(--line); border-radius: 4px; padding: 0 4px; }
+@media (prefers-reduced-motion: no-preference) { .row { transition: background-color 120ms; } }
+</style>
+
+<div class="wrap">
+  <header>
+    <h1>Session Inbox</h1>
+    <span class="summary" id="summary">Loading…</span>
+    <button id="openNext" type="button" title="Open the session that has waited longest (⌥⌘K)">Open next</button>
+  </header>
+
+  <div class="banner" id="gate" hidden>
+    <p id="gateText"></p>
+    <div class="actions" id="gateActions"></div>
+  </div>
+
+  <p class="section-label" id="queueLabel">Waiting for you</p>
+  <div class="queue" id="queue" role="list"></div>
+  <div class="empty" id="empty" hidden><strong>Nothing is waiting for you</strong>Sessions show up here when they finish a turn or ask for approval.</div>
+
+  <details id="workingBox">
+    <summary><span id="workingLabel">Working (0)</span><span>show</span></summary>
+    <div class="queue" id="working" role="list"></div>
+  </details>
+
+  <details id="settingsBox">
+    <summary><span>Settings and diagnostics</span><span>show</span></summary>
+    <div class="grid">
+      <label for="notifyOn">Notifications</label>
+      <select id="notifyOn"><option value="on">On</option><option value="off">Off</option></select>
+      <label for="notifyDelay">Notify after waiting</label>
+      <span><input id="notifyDelay" type="number" min="0" max="3600" step="5"> s</span>
+      <label for="staleHours">Hide sessions idle for</label>
+      <span><input id="staleHours" type="number" min="1" max="720" step="1"> h</span>
+      <label for="linkFormat">Open sessions with</label>
+      <select id="linkFormat">
+        <option value="epitaxy">claude://claude.ai/epitaxy/&lt;id&gt;</option>
+        <option value="continue">claude://code/continue?session=&lt;id&gt;</option>
+      </select>
+    </div>
+    <dl class="grid" id="diag"></dl>
+    <div class="grid" style="grid-template-columns: 1fr;">
+      <span>Shortcuts: <kbd>⌥⌘J</kbd> show this window · <kbd>⌥⌘K</kbd> open the session that has waited longest</span>
+      <span><button id="clearDismissed" type="button">Show hidden rows again</button> <button id="managePerms" type="button">Permissions…</button></span>
+    </div>
+  </details>
+</div>
+<div class="toast" id="toast" hidden></div>
+
+<script type="module">
+// ---------- constants ----------
+const TESTED_APP_VERSION = "6.28899.6";
+const STATE_DIR = "~/.claude/attention/sessions";
+const PRIORITY = { needs_approval: 0, error: 1, waiting: 2 };
+const LABEL = { needs_approval: "Needs approval", error: "Error", waiting: "Waiting", working: "Working" };
+const ID_RE = /^local_[A-Za-z0-9-]{8,80}$/;
+const SID_RE = /^[A-Za-z0-9_-]{1,100}$/;
+const PYTHONS = ["/opt/homebrew/bin/python3", "/usr/local/bin/python3", "/usr/bin/python3"];
+
+// The watcher runs as a child process: it prints a JSON snapshot whenever the
+// state folder changes and a heartbeat every 5 s. Child-process output is
+// event-driven, so updates keep flowing while the window is hidden (timers in
+// a hidden window can be throttled to once a minute).
+const WATCHER = String.raw`
+import json, os, sys, time, glob
+H = os.path.expanduser("~")
+S = os.path.join(H, ".claude", "attention", "sessions")
+R = os.path.join(H, "Library", "Application Support", "Claude", "claude-code-sessions")
+cache, desk, dts, last, beat = {}, {}, 0, None, 0
+def alive(p):
+    try:
+        os.kill(int(p), 0); return True
+    except PermissionError:
+        return True
+    except Exception:
+        return False
+while True:
+    now = time.time()
+    sessions = []
+    try:
+        names = [n for n in os.listdir(S) if n.endswith(".json")]
+    except OSError:
+        names = []
+    for n in names:
+        p = os.path.join(S, n)
+        try:
+            m = os.path.getmtime(p)
+            if cache.get(p, (None,))[0] != m:
+                with open(p) as f:
+                    cache[p] = (m, json.load(f))
+            sessions.append(cache[p][1])
+        except Exception:
+            pass
+    if now - dts > 5:
+        dts = now; nd = {}
+        for f in glob.glob(os.path.join(R, "*", "*", "local_*.json")):
+            try:
+                m = os.path.getmtime(f)
+                k = "d:" + f
+                if cache.get(k, (None,))[0] != m:
+                    with open(f) as fh:
+                        r = json.load(fh)
+                    cache[k] = (m, {"title": r.get("title"), "archived": bool(r.get("isArchived")), "cli": r.get("cliSessionId")})
+                nd[os.path.basename(f)[:-5]] = cache[k][1]
+            except Exception:
+                pass
+        desk = nd
+    pids = sorted({s.get("pid") for s in sessions if isinstance(s.get("pid"), int)})
+    snap = {"sessions": sessions, "desktop": desk, "alive": [p for p in pids if alive(p)], "deskScanned": bool(desk) or os.path.isdir(R)}
+    out = json.dumps(snap, sort_keys=True)
+    if out != last:
+        last = out; beat = now
+        sys.stdout.write(out + "\n"); sys.stdout.flush()
+    elif now - beat >= 5:
+        beat = now
+        sys.stdout.write('{"tick":1}\n'); sys.stdout.flush()
+    time.sleep(1)
+`;
+
+// ---------- small helpers ----------
+const $ = (id) => document.getElementById(id);
+const store = {
+  get(k, d) { try { const v = localStorage.getItem("inbox." + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem("inbox." + k, JSON.stringify(v)); } catch {} },
+};
+const settings = {
+  notifyOn: store.get("notifyOn", "on"),
+  notifyDelay: store.get("notifyDelay", 20),
+  staleHours: store.get("staleHours", 12),
+  linkFormat: store.get("linkFormat", "epitaxy"),
+};
+let dismissed = store.get("dismissed", {}); // session_id -> `updated` value when dismissed
+
+function fmtAge(ms) {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  if (s < 60) return s < 10 ? "now" : s + "s";
+  const m = Math.floor(s / 60);
+  if (m < 60) return m + "m";
+  const h = Math.floor(m / 60);
+  if (h < 24) return h + "h " + String(m % 60).padStart(2, "0") + "m";
+  return Math.floor(h / 24) + "d " + (h % 24) + "h";
+}
+let toastTimer;
+function toast(text, ms = 2600) {
+  const t = $("toast"); t.textContent = text; t.hidden = false;
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; }, ms);
+}
+function el(tag, cls, text) {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+}
+
+// ---------- state ----------
+let desktop = null;
+let snapshot = { sessions: [], desktop: {}, alive: [], deskScanned: false };
+let lastData = 0;
+const diag = { watcher: "not started", python: "", tray: "not set", shortcuts: "not registered", notifications: "not used", appVersion: "…", hook: "…", perms: {} };
+const notified = new Set();   // `${sid}|${status}|${since}` already notified (or present at start)
+let firstSnapshot = true;
+let exampleMode = false;
+
+function view() {
+  const now = Date.now();
+  const alive = new Set(snapshot.alive);
+  const staleMs = Math.max(1, Number(settings.staleHours) || 12) * 3600e3;
+  const out = { attention: [], working: [] };
+  for (const s of snapshot.sessions) {
+    if (!s || !SID_RE.test(s.session_id || "")) continue;
+    const d = s.desktop_id ? snapshot.desktop[s.desktop_id] : undefined;
+    if (d && d.archived) continue;
+    if (s.desktop_id && snapshot.deskScanned && !d && Object.keys(snapshot.desktop).length) continue; // deleted in the app
+    const updated = Date.parse(s.updated) || 0;
+    // Waiting rows age from when they started waiting, so a process exit
+    // (which older hooks stamped into "updated") can't revive old rows.
+    const age = s.status in PRIORITY ? (Date.parse(s.since) || updated) : updated;
+    if (now - age > staleMs) continue;
+    if (dismissed[s.session_id] && dismissed[s.session_id] === s.updated) continue;
+    const row = { ...s, title: (d && d.title) || s.title || s.project || "Untitled session" };
+    row.sinceMs = Date.parse(s.since) || updated;
+    if (s.status in PRIORITY) out.attention.push(row);
+    else if (s.status === "working" && (alive.has(s.pid) || exampleMode)) out.working.push(row);
+  }
+  out.attention.sort((a, b) => (PRIORITY[a.status] - PRIORITY[b.status]) || (a.sinceMs - b.sinceMs));
+  out.working.sort((a, b) => a.sinceMs - b.sinceMs);
+  return out;
+}
+
+// ---------- opening sessions ----------
+function linkFor(s) {
+  if (s.desktop_id && ID_RE.test(s.desktop_id)) {
+    return settings.linkFormat === "continue"
+      ? "claude://code/continue?session=" + s.desktop_id
+      : "claude://claude.ai/epitaxy/" + s.desktop_id;
+  }
+  return null;
+}
+function runOpen(url) {
+  if (!desktop?.childProcess) { toast("Install the app to open sessions from here."); return; }
+  const p = desktop.childProcess.spawn("/usr/bin/open", [url]); // args array, no shell
+  p.on("error", (e) => toast("Couldn't open the Claude app: " + e.message));
+}
+async function openSession(s) {
+  if (exampleMode) { toast("Example row. Install the app to open your own sessions."); return; }
+  const url = linkFor(s);
+  if (url) { runOpen(url); return; }
+  // Not a desktop-app session (terminal CLI, or not mapped yet).
+  const cmd = "cd " + JSON.stringify(s.cwd || "~") + " && claude --resume " + s.session_id;
+  try { await navigator.clipboard.writeText(cmd); toast("Started in a terminal, not the Claude app. A resume command is copied: paste it into Terminal, or click Hide to drop this row.", 6000); }
+  catch { toast("Started in a terminal, not the Claude app. Resume it there with: claude --resume " + s.session_id + ", or click Hide to drop this row.", 6000); }
+}
+function openNext() {
+  const v = view();
+  if (v.attention.length) openSession(v.attention[0]);
+  else if (!exampleMode) { runOpen("claude://code/needs-input"); }
+}
+
+// ---------- rendering ----------
+function rowEl(s, now) {
+  const r = el("div", "row");
+  r.setAttribute("role", "listitem");
+  r.tabIndex = 0;
+  r.dataset.status = s.status;
+  r.append(el("div", "stripe"));
+  const body = el("div", "body");
+  const l1 = el("div", "line1");
+  l1.append(el("span", "chip", LABEL[s.status] || s.status), el("span", "title", s.title));
+  body.append(l1);
+  const meta = [s.project, s.git_branch].filter(Boolean).join(" · ") + (s.desktop_id ? "" : "  (terminal)");
+  body.append(el("div", "meta", meta || s.cwd || ""));
+  if (s.message) body.append(el("div", "msg", s.message));
+  const side = el("div", "side");
+  side.append(el("span", "age", fmtAge(now - s.sinceMs)));
+  if (s.status !== "working") {
+    const x = el("button", "dismiss", "Hide");
+    x.type = "button";
+    x.title = "Hide until this session's next event";
+    x.addEventListener("click", (e) => {
+      e.stopPropagation();
+      dismissed[s.session_id] = s.updated; store.set("dismissed", dismissed); render();
+    });
+    side.append(x);
+  }
+  r.append(body, side);
+  r.addEventListener("click", () => openSession(s));
+  r.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openSession(s); } });
+  return r;
+}
+
+let lastTraySig = "";
+function render() {
+  const now = Date.now();
+  const v = view();
+  const nA = v.attention.filter((s) => s.status === "needs_approval").length;
+  const n = v.attention.length;
+  $("summary").textContent = exampleMode ? "Example data"
+    : n === 0 ? "All clear" : `${n} waiting${nA ? ` · ${nA} need${nA === 1 ? "s" : ""} approval` : ""}`;
+  $("queue").replaceChildren(...v.attention.map((s) => rowEl(s, now)));
+  $("empty").hidden = n > 0;
+  $("queueLabel").hidden = n === 0;
+  $("working").replaceChildren(...v.working.map((s) => rowEl(s, now)));
+  $("workingLabel").textContent = `Working (${v.working.length})`;
+  $("workingBox").hidden = v.working.length === 0;
+  $("openNext").disabled = n === 0;
+  renderDiag();
+  if (!exampleMode) { updateTray(v, n, nA, now); maybeNotify(v, now); }
+}
+
+function renderDiag() {
+  const items = [
+    ["Claude app version", diag.appVersion + (diag.appVersion !== "…" && diag.appVersion !== TESTED_APP_VERSION ? `  (links tested on ${TESTED_APP_VERSION})` : "")],
+    ["Hook installed", diag.hook],
+    ["Last hook event", (() => { const t = Math.max(0, ...snapshot.sessions.map((s) => Date.parse(s && s.updated) || 0)); return t ? new Date(t).toLocaleString() : "none yet"; })()],
+    ["State folder", STATE_DIR],
+    ["Watcher", diag.watcher + (diag.python ? ` (${diag.python})` : "")],
+    ["Last update", lastData ? new Date(lastData).toLocaleTimeString() : "none yet"],
+    ["Tracked sessions", String(snapshot.sessions.length)],
+    ["Menu bar item", diag.tray],
+    ["Shortcuts", diag.shortcuts],
+    ["Notifications", diag.notifications],
+    ["Permissions", Object.entries(diag.perms).map(([k, v]) => `${k}: ${v}`).join(", ") || "n/a"],
+  ];
+  const frag = [];
+  for (const [k, val] of items) {
+    frag.push(el("dt", "", k));
+    const dd = el("dd", "", val);
+    if (k === "Claude app version" && val.includes("tested")) dd.classList.add("warn");
+    if (k === "Hook installed" && val.startsWith("no")) dd.classList.add("warn");
+    frag.push(dd);
+  }
+  $("diag").replaceChildren(...frag);
+}
+
+// ---------- menu bar ----------
+function drawTrayIcon(alert) {
+  const c = document.createElement("canvas"); c.width = c.height = 36;
+  const g = c.getContext("2d");
+  if (alert) {
+    g.fillStyle = "#e5402a"; g.beginPath(); g.arc(18, 18, 13, 0, Math.PI * 2); g.fill();
+    g.fillStyle = "#ffffff"; g.fillRect(16, 9, 4, 12); g.fillRect(16, 24, 4, 4);
+  } else {
+    g.strokeStyle = "#000"; g.lineWidth = 3; g.lineJoin = "round";
+    g.beginPath(); g.moveTo(5, 19); g.lineTo(10, 7); g.lineTo(26, 7); g.lineTo(31, 19); g.lineTo(31, 29); g.lineTo(5, 29); g.closePath(); g.stroke();
+    g.beginPath(); g.moveTo(5, 19); g.lineTo(13, 19); g.lineTo(15, 23); g.lineTo(21, 23); g.lineTo(23, 19); g.lineTo(31, 19); g.stroke();
+  }
+  return c.toDataURL("image/png");
+}
+const ICONS = {};
+async function updateTray(v, n, nA, now) {
+  if (!desktop?.tray) return;
+  const minute = Math.floor(now / 60000);
+  const sig = JSON.stringify([n, nA, v.attention.map((s) => [s.session_id, s.status, s.title]), v.working.length, minute]);
+  if (sig === lastTraySig) return;
+  lastTraySig = sig;
+  const menu = [];
+  for (const s of v.attention.slice(0, 15)) {
+    const mark = s.status === "needs_approval" ? "● " : s.status === "error" ? "▲ " : "○ ";
+    menu.push({ label: `${mark}${s.title.slice(0, 60)}  ·  ${s.project || ""}  ·  ${fmtAge(now - s.sinceMs)}`, click: () => openSession(s) });
+  }
+  if (!v.attention.length) menu.push({ label: "Nothing is waiting for you", enabled: false });
+  if (v.working.length) {
+    menu.push({ type: "separator" });
+    menu.push({ label: `Working (${v.working.length})`, submenu: v.working.slice(0, 15).map((s) => ({ label: `${s.title.slice(0, 60)}  ·  ${fmtAge(now - s.sinceMs)}`, click: () => openSession(s) })) });
+  }
+  menu.push({ type: "separator" });
+  menu.push({ label: "Open next waiting session (⌥⌘K)", enabled: n > 0, click: openNext });
+  menu.push({ label: "Show Session Inbox (⌥⌘J)", click: () => desktop.window.show().catch(() => {}) });
+  const alert = nA > 0;
+  ICONS[alert] ??= drawTrayIcon(alert);
+  try {
+    await desktop.tray.set({
+      icon: ICONS[alert], iconIsTemplate: !alert,
+      title: n ? String(n) : "",
+      toolTip: n ? `${n} session${n === 1 ? "" : "s"} waiting${nA ? `, ${nA} need approval` : ""}` : "No sessions waiting",
+      menu,
+    });
+    diag.tray = "on";
+  } catch (e) { diag.tray = "off: " + e.message; lastTraySig = ""; }
+  desktop.app.dock.setBadge(n ? String(n) : "").catch(() => {});
+}
+
+// ---------- notifications ----------
+function maybeNotify(v, now) {
+  const delay = Math.max(0, Number(settings.notifyDelay) || 0) * 1000;
+  const due = [];
+  for (const s of v.attention) {
+    if (s.status === "error" && !s.message) continue;
+    const key = `${s.session_id}|${s.status}|${s.since}`;
+    if (notified.has(key)) continue;
+    if (firstSnapshot) { notified.add(key); continue; }
+    if (now - s.sinceMs >= delay) { notified.add(key); due.push(s); }
+  }
+  firstSnapshot = false;
+  if (!due.length || settings.notifyOn !== "on" || !desktop?.notification) return;
+  let body;
+  if (due.length === 1) {
+    const s = due[0];
+    const what = s.status === "needs_approval" ? "needs your approval" : s.status === "error" ? "stopped with an error" : "is waiting for you";
+    body = `“${s.title}” ${what}${s.project ? ` (${s.project})` : ""}.` + (s.message ? ` ${s.message}` : "");
+  } else {
+    body = `${due.length} sessions need you: ` + due.map((s) => `“${s.title}”`).join(", ") + ".";
+  }
+  body = body.slice(0, 280) + " ⌥⌘K opens the oldest.";
+  desktop.notification.show({ body: body.slice(0, 300) })
+    .then(() => { diag.notifications = "on"; })
+    .catch((e) => { diag.notifications = "off: " + e.message; });
+}
+
+// ---------- watcher ----------
+let watcherRestarts = 0;
+async function startWatcher() {
+  let py = "";
+  for (const c of PYTHONS) { if (await desktop.fs.exists(c).catch(() => false)) { py = c; break; } }
+  if (!py) { diag.watcher = "no python3 found"; render(); return; }
+  diag.python = py;
+  const p = desktop.childProcess.spawn(py, ["-I", "-S", "-u", "-c", WATCHER]);
+  diag.watcher = "running";
+  let buf = "";
+  p.stdout.on("data", (chunk) => {
+    buf += chunk;
+    let i;
+    while ((i = buf.indexOf("\n")) >= 0) {
+      const line = buf.slice(0, i); buf = buf.slice(i + 1);
+      if (!line) continue;
+      try {
+        const msg = JSON.parse(line);
+        if (!msg.tick) { snapshot = msg; lastData = Date.now(); }
+      } catch { continue; }
+      render();
+    }
+  });
+  p.stderr.on("data", (d) => { diag.watcher = "error: " + String(d).slice(0, 160); });
+  const restart = () => {
+    diag.watcher = "stopped, restarting";
+    render();
+    const wait = Math.min(30000, 1000 * 2 ** Math.min(watcherRestarts++, 5));
+    setTimeout(startWatcher, wait);
+  };
+  p.on("exit", restart);
+  p.on("error", (e) => { diag.watcher = "failed: " + e.message; });
+}
+
+async function readDiagnostics() {
+  try {
+    const p = desktop.childProcess.spawn("/usr/bin/defaults", ["read", "/Applications/Claude.app/Contents/Info.plist", "CFBundleShortVersionString"]);
+    let out = "";
+    p.stdout.on("data", (d) => { out += d; });
+    p.on("exit", () => { diag.appVersion = out.trim() || "unknown"; render(); });
+  } catch { diag.appVersion = "unknown"; }
+  try {
+    const s = await desktop.fs.readFile("~/.claude/settings.json", "utf8");
+    const plugin = /"session-inbox@[^"]*"\s*:\s*true/.test(s), manual = s.includes("/.claude/attention/attn-hook");
+    diag.hook = plugin && manual ? "plugin + old manual install (events run twice: run uninstall.sh)"
+      : plugin ? "yes (session-inbox plugin)" : manual ? "yes (manual install)" : "not found: install the session-inbox plugin";
+  } catch { diag.hook = "no settings.json found"; }
+}
+
+// ---------- icon ----------
+function drawAppIcon() {
+  const c = document.createElement("canvas"); c.width = c.height = 256;
+  const g = c.getContext("2d");
+  const grad = g.createLinearGradient(0, 0, 0, 256);
+  grad.addColorStop(0, "#28324a"); grad.addColorStop(1, "#151a26");
+  g.fillStyle = grad;
+  g.beginPath(); g.roundRect(16, 16, 224, 224, 50); g.fill();
+  const rows = [["#ff6b55", 1], ["#6aa2ff", 0.85], ["#6aa2ff", 0.6]];
+  rows.forEach(([col, w], i) => {
+    const y = 66 + i * 46;
+    g.fillStyle = "rgba(255,255,255,0.10)"; g.beginPath(); g.roundRect(52, y, 152, 32, 9); g.fill();
+    g.fillStyle = col; g.beginPath(); g.roundRect(52, y, 8, 32, [9, 0, 0, 9]); g.fill();
+    g.fillStyle = "rgba(255,255,255,0.85)"; g.beginPath(); g.roundRect(72, y + 12, 104 * w, 8, 4); g.fill();
+  });
+  return c.toDataURL("image/png");
+}
+
+// ---------- settings UI ----------
+function bindSettings() {
+  for (const k of ["notifyOn", "notifyDelay", "staleHours", "linkFormat"]) {
+    const input = $(k);
+    input.value = settings[k];
+    input.addEventListener("change", () => {
+      settings[k] = input.type === "number" ? Number(input.value) : input.value;
+      store.set(k, settings[k]);
+      render();
+    });
+  }
+  for (const d of [$("workingBox"), $("settingsBox")]) {
+    const key = "open." + d.id;
+    d.open = !!store.get(key, false);
+    d.addEventListener("toggle", () => { store.set(key, d.open); d.querySelector("summary span:last-child").textContent = d.open ? "hide" : "show"; });
+    d.querySelector("summary span:last-child").textContent = d.open ? "hide" : "show";
+  }
+  $("clearDismissed").addEventListener("click", () => { dismissed = {}; store.set("dismissed", dismissed); render(); toast("Hidden rows are back"); });
+  $("openNext").addEventListener("click", openNext);
+}
+
+// ---------- example data (outside the installed app) ----------
+function showExamples() {
+  exampleMode = true;
+  const t = (min) => new Date(Date.now() - min * 60000).toISOString();
+  snapshot = {
+    deskScanned: false, desktop: {}, alive: [],
+    sessions: [
+      { session_id: "ex1", desktop_id: "local_example0001", title: "Migrate auth to OAuth 2.1", project: "api-gateway", git_branch: "auth-oauth21", status: "needs_approval", since: t(3), updated: t(3), message: "Approve Bash: npm run migrate -- --env staging" },
+      { session_id: "ex2", desktop_id: "local_example0002", title: "Fix flaky checkout test", project: "web-shop", git_branch: "main", status: "waiting", since: t(14), updated: t(14), message: "The race was in the cart fixture. Want me to open a PR?" },
+      { session_id: "ex3", desktop_id: "local_example0003", title: "Write release notes", project: "docs", git_branch: "", status: "waiting", since: t(41), updated: t(41), message: "Draft is in CHANGELOG.md. Anything to add before I commit?" },
+      { session_id: "ex4", desktop_id: "local_example0004", title: "Profile image pipeline", project: "media-svc", git_branch: "perf", status: "working", since: t(6), updated: t(1), message: "" },
+    ],
+  };
+  render();
+}
+
+// ---------- boot ----------
+async function boot() {
+  bindSettings();
+  desktop = window.claude?.use ? await window.claude.use("desktop").catch(() => null) : null;
+  if (!desktop?.fs) {
+    showExamples();
+    $("gate").hidden = false;
+    const state = await desktop?.install?.state().catch(() => "unavailable");
+    const actions = $("gateActions");
+    const offer = (st) => {
+      if (st === "opened" || st === "cancelled") return;
+      const canOpen = st === "installed" && desktop.install.open;
+      if (canOpen || st === "available") {
+        $("gateText").textContent = "These rows are examples. Install Session Inbox as an app to see your own Claude Code sessions, with a menu bar count, notifications and shortcuts.";
+        const b = el("button", "primary", canOpen ? "Open app" : "Install as app");
+        b.type = "button";
+        b.onclick = () => desktop.install[canOpen ? "open" : "request"]().then(offer, (e) => toast(e.message));
+        actions.replaceChildren(b);
+      } else {
+        $("gateText").textContent = "These rows are examples. Session Inbox runs as a desktop app: open this artifact in the Claude desktop app on your Mac and choose Install as app.";
+        actions.replaceChildren();
+      }
+    };
+    offer(state);
+    return;
+  }
+
+  document.body.classList.add("app");
+  desktop.app.dock.setIcon(drawAppIcon()).catch(() => {});
+  desktop.window.setOptions({ titleBarStyle: "hiddenInset", dragHeight: 44, width: 440, height: 620, minWidth: 340, minHeight: 320 }).catch(() => {});
+  $("managePerms").addEventListener("click", () => desktop.permissions.manage().catch((e) => toast(e.message)));
+
+  let perms = await desktop.permissions.state().catch(() => ({}));
+  diag.perms = perms;
+  if (perms["full-access"] === "granted") { await start(); return; }
+
+  // Ask from a click, never bare on load. "unavailable" can be transient (the
+  // app is still signing in or learning the page's version), so keep checking.
+  $("gate").hidden = false;
+  let started = false;
+  const go = async () => { if (started) return; started = true; $("gate").hidden = true; await start(); };
+  const ask = el("button", "primary", "Allow access"); ask.type = "button";
+  ask.onclick = async () => {
+    try {
+      diag.perms = await desktop.permissions.request(["full-access", "menu-bar", "notifications", "shortcuts"]);
+    } catch (e) { toast("Couldn't ask: " + e.message); }
+    showGate(diag.perms);
+    if (diag.perms["full-access"] === "granted") go();
+  };
+  const manage = el("button", "", "Open permissions"); manage.type = "button";
+  manage.onclick = () => desktop.permissions.manage().then(async () => {
+    diag.perms = await desktop.permissions.state().catch(() => diag.perms);
+    showGate(diag.perms);
+    if (diag.perms["full-access"] === "granted") go();
+  }, (e) => toast(e.message));
+  const reload = el("button", "", "Reload"); reload.type = "button"; reload.onclick = () => location.reload();
+  function showGate(p) {
+    const fa = p["full-access"];
+    const why = "Session Inbox reads ~/.claude/attention (written by the attn-hook) and runs /usr/bin/open to jump to a session.";
+    $("gateText").textContent =
+      fa === "denied" ? `${why} Full access was turned off for this app. Turn it on in its permissions.`
+      : fa === "unavailable" ? `${why} The Claude app reports full access as unavailable right now. Press Allow access to see why, or wait: this page checks again every few seconds.`
+      : `${why} It also uses the menu bar item, notifications and two shortcuts.`;
+    $("gateActions").replaceChildren(...(fa === "denied" ? [manage, reload] : [ask, manage]));
+    const states = ["full-access", "menu-bar", "notifications", "shortcuts"].filter((k) => p[k]).map((k) => `${k}: ${p[k]}`).join(" · ");
+    if (states) { const s = el("div", "meta", states); s.style.cssText = "margin-top:6px;white-space:normal;overflow-wrap:anywhere"; $("gateText").append(s); }
+    renderDiag();
+  }
+  showGate(perms);
+  render();
+  for (let i = 0; i < 40 && !started; i++) {
+    await new Promise((r) => setTimeout(r, 3000));
+    if (started) return;
+    perms = await desktop.permissions.state().catch(() => perms);
+    diag.perms = perms;
+    if (perms["full-access"] === "granted") { go(); return; }
+    showGate(perms);
+  }
+}
+
+async function start() {
+  $("gate").hidden = true;
+  diag.perms = await desktop.permissions.state().catch(() => diag.perms);
+  readDiagnostics();
+  try {
+    const a = await desktop.globalShortcut.register("Alt+Command+J", () => desktop.window.show().catch(() => {}));
+    const b = await desktop.globalShortcut.register("Alt+Command+K", openNext);
+    diag.shortcuts = a && b ? "⌥⌘J, ⌥⌘K" : `partly (⌥⌘J ${a ? "ok" : "taken"}, ⌥⌘K ${b ? "ok" : "taken"})`;
+  } catch (e) { diag.shortcuts = "off: " + e.message; }
+  await startWatcher();
+  render();
+}
+
+boot().catch((e) => { $("summary").textContent = "Couldn't start: " + e.message; });
+</script>
