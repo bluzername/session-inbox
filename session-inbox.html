@@ -362,7 +362,7 @@ function render() {
 
 function renderDiag() {
   const items = [
-    ["Claude app version", diag.appVersion + (diag.appVersion !== "…" && diag.appVersion !== TESTED_APP_VERSION ? `  (links tested on ${TESTED_APP_VERSION})` : "")],
+    ["Claude app version", diag.appVersion],
     ["Hook installed", diag.hook],
     ["Last hook event", (() => { const t = Math.max(0, ...snapshot.sessions.map((s) => Date.parse(s && s.updated) || 0)); return t ? new Date(t).toLocaleString() : "none yet"; })()],
     ["State folder", STATE_DIR],
