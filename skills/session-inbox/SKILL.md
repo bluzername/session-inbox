@@ -5,7 +5,7 @@ description: Set up, check or troubleshoot Session Inbox, the menu-bar inbox of 
 
 # Session Inbox
 
-The plugin's hooks write one JSON file per session to `~/.claude/attention/sessions/` (status `working`, `waiting`, `needs_approval` or `error`). The **Session Inbox app** (a Claude artifact installed as a Mac app) reads that folder and shows the waiting sessions in the menu bar and its window. Clicking a row opens that session in Claude.
+The plugin's hooks write one JSON file per session to `~/.claude/attention/sessions/` (status `working`, `background`, `waiting`, `needs_approval` or `error`; `background` means the turn ended but a background job Claude started is still running, so it shows under Working). The **Session Inbox app** (a Claude artifact installed as a Mac app) reads that folder and shows the waiting sessions in the menu bar and its window. Clicking a row opens that session in Claude.
 
 
 Mac only. It depends on undocumented Claude internals (`claude://` routes, the desktop app's session records), so a Claude update can break it.
@@ -42,7 +42,7 @@ Finish by saying what works and what the user still has to click.
 
 ## Troubleshooting
 
-- **A session is missing.** Look at its file: `jq '{status, since, title, desktop_id, ended}' ~/.claude/attention/sessions/<id>.json`. `working` means Claude is still busy. `waiting` older than the hide-after time is hidden on purpose. No file means the hooks didn't run in that session (check step 2).
+- **A session is missing.** Look at its file: `jq '{status, since, title, desktop_id, ended}' ~/.claude/attention/sessions/<id>.json`. `working` means Claude is still busy; `background` means a background job is still running (see the `background` field) and Claude will wake when it finishes. `waiting` older than the hide-after time is hidden on purpose. No file means the hooks didn't run in that session (check step 2).
 - **Clicking a row opens the sessions list, not the session.** The file has no `desktop_id` (a terminal session, or the desktop's session records have changed format). Terminal sessions copy a `claude --resume` command instead.
 - **Record raw hook events** to see what Claude sends: `touch ~/.claude/attention/debug`, reproduce, read `~/.claude/attention/debug.log`, then `rm ~/.claude/attention/debug ~/.claude/attention/debug.log` (it contains prompts).
 - **The app's Settings and diagnostics** section shows the watcher, hook, menu bar, shortcut and permission states.

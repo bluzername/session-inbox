@@ -165,11 +165,14 @@ def main():
         reason = ev.get("reason") or ""
         # The desktop app ends idle CLI processes (reason "other") while the
         # session is still in the sidebar waiting for a reply: keep those.
-        if st.get("status") in ATTENTION and reason not in FINAL_END_REASONS:
+        if st.get("status") in ATTENTION + ("background",) and reason not in FINAL_END_REASONS:
             st["ended"] = True
             st["pid"] = None
-            if st.get("status") == "needs_approval":
-                st["status"] = "waiting"  # the prompt died with the process
+            if st.get("status") in ("needs_approval", "background"):
+                # The prompt or background job died with the process.
+                st["status"] = "waiting"
+                st.pop("background", None)
+                st.pop("background_count", None)
             # Keep "updated": the process exit is not new activity (the app
             # quitting must not reset the inbox's hide-after clock).
             write_atomic(path, st)
@@ -186,8 +189,15 @@ def main():
     elif name == "PermissionRequest" or (name == "Notification" and ntype == "permission_prompt"):
         new = "needs_approval"
     elif name == "Stop":
-        new = "waiting"
+        # Background jobs (shell, agents) wake the session with a
+        # <task-notification> when they finish, so it isn't waiting yet.
+        # Monitors are long-lived watchers, not pending results: ignore them.
+        bg = [b for b in (ev.get("background_tasks") or [])
+              if isinstance(b, dict) and b.get("status") == "running" and b.get("type") != "monitor"]
+        new = "background" if bg else "waiting"
     elif name == "Notification" and ntype == "idle_prompt":
+        if (st or {}).get("status") == "background":
+            return  # idle at the prompt, but a background job will wake it
         new = "waiting"
     elif name == "StopFailure":
         new = "error"
@@ -257,13 +267,21 @@ def main():
             detail = ti.get("command") or ti.get("file_path") or ti.get("url") or ""
             msg = "Approve %s%s" % (tool, (": " + str(detail)) if detail else "")
         st["message"] = snippet(msg)
-    elif new == "waiting":
+    elif new in ("waiting", "background"):
         if name == "Stop":
             st["message"] = snippet(ev.get("last_assistant_message"))
     elif new == "error":
         st["message"] = snippet(ev.get("error") or ev.get("message") or ev.get("reason") or "Turn failed")
     else:
         st["message"] = ""
+
+    if new == "background":
+        st["background"] = [{"type": str(b.get("type") or ""), "description": snippet(b.get("description") or b.get("command") or "")[:120]}
+                            for b in bg[:3]]
+        st["background_count"] = len(bg)
+    else:
+        st.pop("background", None)
+        st.pop("background_count", None)
 
     write_atomic(path, st)
 
