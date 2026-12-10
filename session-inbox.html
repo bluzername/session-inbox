@@ -71,6 +71,8 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 .side { display: flex; flex-direction: column; align-items: flex-end; justify-content: space-between; padding: 10px 12px 10px 0; gap: 6px; }
 .age { font-family: var(--font-data); font-size: 12px; font-variant-numeric: tabular-nums; color: var(--fg); white-space: nowrap; }
 .dismiss { border: 0; padding: 2px 6px; color: var(--muted); font-size: 11px; }
+.dismiss:hover { color: var(--fg); }
+.acts { display: flex; gap: 2px; }
 .empty { border: 1px dashed var(--line); border-radius: 8px; padding: 22px 14px; text-align: center; color: var(--muted); }
 .empty strong { display: block; color: var(--fg); font-weight: 500; margin-bottom: 4px; }
 details { border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
@@ -109,6 +111,11 @@ kbd { font-family: var(--font-data); font-size: 11px; border: 1px solid var(--li
     <div class="queue" id="working" role="list"></div>
   </details>
 
+  <details id="laterBox">
+    <summary><span id="laterLabel">Later (0)</span><span>show</span></summary>
+    <div class="queue" id="later" role="list"></div>
+  </details>
+
   <details id="settingsBox">
     <summary><span>Settings and diagnostics</span><span>show</span></summary>
     <div class="grid">
@@ -127,7 +134,7 @@ kbd { font-family: var(--font-data); font-size: 11px; border: 1px solid var(--li
     <dl class="grid" id="diag"></dl>
     <div class="grid" style="grid-template-columns: 1fr;">
       <span>Shortcuts: <kbd>⌥⌘J</kbd> show this window · <kbd>⌥⌘K</kbd> open the session that has waited longest</span>
-      <span><button id="clearDismissed" type="button">Show hidden rows again</button> <button id="managePerms" type="button">Permissions…</button></span>
+      <span><button id="clearDismissed" type="button">Show done rows again</button> <button id="managePerms" type="button">Permissions…</button></span>
     </div>
   </details>
 </div>
@@ -215,7 +222,20 @@ const settings = {
   staleHours: store.get("staleHours", 12),
   linkFormat: store.get("linkFormat", "epitaxy"),
 };
-let dismissed = store.get("dismissed", {}); // session_id -> `updated` value when dismissed
+// session_id -> {k: "later" | "done", at: markKey(s)}. A mark holds until the
+// session's status really changes (new `since`), so new activity brings it back.
+let marks = store.get("marks", {});
+const markKey = (s) => s.since || s.updated || "";
+function setMark(s, k) {
+  if (k) marks[s.session_id] = { k, at: markKey(s) }; else delete marks[s.session_id];
+  store.set("marks", marks); render();
+}
+function pruneMarks() {
+  const live = new Set(snapshot.sessions.map((s) => s && s.session_id));
+  let changed = false;
+  for (const k of Object.keys(marks)) if (!live.has(k)) { delete marks[k]; changed = true; }
+  if (changed) store.set("marks", marks);
+}
 
 function fmtAge(ms) {
   const s = Math.max(0, Math.floor(ms / 1000));
@@ -251,18 +271,24 @@ function view() {
   const now = Date.now();
   const alive = new Set(snapshot.alive);
   const staleMs = Math.max(1, Number(settings.staleHours) || 12) * 3600e3;
-  const out = { attention: [], working: [] };
+  const out = { attention: [], working: [], later: [] };
   for (const s of snapshot.sessions) {
     if (!s || !SID_RE.test(s.session_id || "")) continue;
     const d = s.desktop_id ? snapshot.desktop[s.desktop_id] : undefined;
     if (d && d.archived) continue;
     if (s.desktop_id && snapshot.deskScanned && !d && Object.keys(snapshot.desktop).length) continue; // deleted in the app
     const updated = Date.parse(s.updated) || 0;
+    const mark = marks[s.session_id] && marks[s.session_id].at === markKey(s) && s.status !== "working" ? marks[s.session_id].k : "";
+    if (mark === "done") continue;
+    if (mark === "later" && (s.status in PRIORITY || s.status === "background")) {
+      // Later rows don't expire: they're the "come back to this" list.
+      out.later.push({ ...s, title: (d && d.title) || s.title || s.project || "Untitled session", sinceMs: Date.parse(s.since) || updated });
+      continue;
+    }
     // Waiting rows age from when they started waiting, so a process exit
     // (which older hooks stamped into "updated") can't revive old rows.
     const age = s.status in PRIORITY ? (Date.parse(s.since) || updated) : updated;
     if (now - age > staleMs) continue;
-    if (dismissed[s.session_id] && dismissed[s.session_id] === s.updated) continue;
     const row = { ...s, title: (d && d.title) || s.title || s.project || "Untitled session" };
     row.sinceMs = Date.parse(s.since) || updated;
     if (s.status === "background" && !alive.has(s.pid) && !exampleMode) {
@@ -274,6 +300,7 @@ function view() {
   }
   out.attention.sort((a, b) => (PRIORITY[a.status] - PRIORITY[b.status]) || (a.sinceMs - b.sinceMs));
   out.working.sort((a, b) => a.sinceMs - b.sinceMs);
+  out.later.sort((a, b) => a.sinceMs - b.sinceMs);
   return out;
 }
 
@@ -307,7 +334,7 @@ function openNext() {
 }
 
 // ---------- rendering ----------
-function rowEl(s, now) {
+function rowEl(s, now, list = "") {
   const r = el("div", "row");
   r.setAttribute("role", "listitem");
   r.tabIndex = 0;
@@ -325,16 +352,21 @@ function rowEl(s, now) {
   } else if (s.message) body.append(el("div", "msg", s.message));
   const side = el("div", "side");
   side.append(el("span", "age", fmtAge(now - s.sinceMs)));
-  if (s.status !== "working" && s.status !== "background") {
-    const x = el("button", "dismiss", "Hide");
-    x.type = "button";
-    x.title = "Hide until this session's next event";
-    x.addEventListener("click", (e) => {
-      e.stopPropagation();
-      dismissed[s.session_id] = s.updated; store.set("dismissed", dismissed); render();
-    });
-    side.append(x);
+  const acts = el("div", "acts");
+  const act = (label, title, fn) => {
+    const b = el("button", "dismiss", label); b.type = "button"; b.title = title;
+    b.addEventListener("click", (e) => { e.stopPropagation(); fn(); });
+    b.addEventListener("keydown", (e) => e.stopPropagation());
+    acts.append(b);
+  };
+  if (list === "later") {
+    act("Back", "Move back to Waiting for you", () => setMark(s, ""));
+    act("Done", "Remove from all lists until this session does something new", () => setMark(s, "done"));
+  } else if (s.status !== "working" && s.status !== "background") {
+    act("Later", "Move to the Later list: still to come back to, but not now", () => setMark(s, "later"));
+    act("Done", "Remove from all lists until this session does something new", () => setMark(s, "done"));
   }
+  if (acts.childElementCount) side.append(acts);
   r.append(body, side);
   r.addEventListener("click", () => openSession(s));
   r.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openSession(s); } });
@@ -355,6 +387,10 @@ function render() {
   $("working").replaceChildren(...v.working.map((s) => rowEl(s, now)));
   $("workingLabel").textContent = `Working (${v.working.length})`;
   $("workingBox").hidden = v.working.length === 0;
+  $("later").replaceChildren(...v.later.map((s) => rowEl(s, now, "later")));
+  $("laterLabel").textContent = `Later (${v.later.length})`;
+  $("laterBox").hidden = v.later.length === 0;
+  if (!exampleMode && snapshot.sessions.length) pruneMarks();
   $("openNext").disabled = n === 0;
   renderDiag();
   if (!exampleMode) { updateTray(v, n, nA, now); maybeNotify(v, now); }
@@ -403,7 +439,7 @@ const ICONS = {};
 async function updateTray(v, n, nA, now) {
   if (!desktop?.tray) return;
   const minute = Math.floor(now / 60000);
-  const sig = JSON.stringify([n, nA, v.attention.map((s) => [s.session_id, s.status, s.title]), v.working.length, minute]);
+  const sig = JSON.stringify([n, nA, v.attention.map((s) => [s.session_id, s.status, s.title]), v.working.length, v.later.map((s) => s.session_id), minute]);
   if (sig === lastTraySig) return;
   lastTraySig = sig;
   const menu = [];
@@ -415,6 +451,10 @@ async function updateTray(v, n, nA, now) {
   if (v.working.length) {
     menu.push({ type: "separator" });
     menu.push({ label: `Working (${v.working.length})`, submenu: v.working.slice(0, 15).map((s) => ({ label: `${s.title.slice(0, 60)}  ·  ${fmtAge(now - s.sinceMs)}`, click: () => openSession(s) })) });
+  }
+  if (v.later.length) {
+    if (!v.working.length) menu.push({ type: "separator" });
+    menu.push({ label: `Later (${v.later.length})`, submenu: v.later.slice(0, 15).map((s) => ({ label: `${s.title.slice(0, 60)}  ·  ${fmtAge(now - s.sinceMs)}`, click: () => openSession(s) })) });
   }
   menu.push({ type: "separator" });
   menu.push({ label: "Open next waiting session (⌥⌘K)", enabled: n > 0, click: openNext });
@@ -538,13 +578,16 @@ function bindSettings() {
       render();
     });
   }
-  for (const d of [$("workingBox"), $("settingsBox")]) {
+  for (const d of [$("workingBox"), $("laterBox"), $("settingsBox")]) {
     const key = "open." + d.id;
-    d.open = !!store.get(key, false);
+    d.open = !!store.get(key, d.id === "laterBox");
     d.addEventListener("toggle", () => { store.set(key, d.open); d.querySelector("summary span:last-child").textContent = d.open ? "hide" : "show"; });
     d.querySelector("summary span:last-child").textContent = d.open ? "hide" : "show";
   }
-  $("clearDismissed").addEventListener("click", () => { dismissed = {}; store.set("dismissed", dismissed); render(); toast("Hidden rows are back"); });
+  $("clearDismissed").addEventListener("click", () => {
+    for (const k of Object.keys(marks)) if (marks[k].k === "done") delete marks[k];
+    store.set("marks", marks); render(); toast("Done rows are back");
+  });
   $("openNext").addEventListener("click", openNext);
 }
 

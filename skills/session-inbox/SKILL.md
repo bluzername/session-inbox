@@ -37,7 +37,7 @@ Finish by saying what works and what the user still has to click.
 - Menu bar: the count of sessions waiting. The icon turns red when one needs approval. Click a row to open the session.
 - ⌥⌘J shows the window. ⌥⌘K opens the session that has waited longest.
 - Notifications arrive after a session has waited 20 s (configurable in the app's Settings).
-- Rows hide themselves after 12 h of waiting (configurable), when the session is archived in Claude, or when the user clicks **Hide**.
+- Rows hide themselves after 12 h of waiting (configurable), when the session is archived in Claude, or when the user clicks **Done**. **Later** parks a row in the Later list (no count, no notifications, no expiry). Both marks hold until the session does something new, and live in the app's local storage on that Mac.
 - When a new version of the app is published, the app shows "This app has a new version". Click **Reload**.
 
 ## Troubleshooting
