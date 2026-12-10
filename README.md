@@ -43,7 +43,7 @@ When a new version of the app is published, it shows "This app has a new version
 - **⌥⌘K**, from any app, opens the next session in "Waiting for you". Press it again to step down the list; it wraps to the top.
 - The session open in Claude right now is highlighted with a **Viewing** tag.
 - **Notifications** fire when a session has been waiting for 20 s (change this in Settings), so you aren't pinged while you're already in it. Several at once become one notification.
-- **Settings and diagnostics:** notification delay, hide-after hours (12 h by default), link format, app version (warns if it isn't the tested 6.28899.6), hook installed, watcher status, permissions.
+- **Settings and diagnostics:** notification delay, hide-after hours (12 h by default), link format, Claude app version, hook installed, watcher status, permissions.
 - **Terminal CLI sessions** show too, marked `(terminal)`. Clicking one copies a `claude --resume` command.
 
 ## Verify it works
