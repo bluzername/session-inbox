@@ -58,6 +58,9 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 .row { display: grid; grid-template-columns: 4px 1fr auto; gap: 0 12px; align-items: stretch; padding: 0; border-top: 1px solid var(--line); cursor: pointer; text-align: left; }
 .row:first-child { border-top: 0; }
 .row:hover { background: var(--hover); }
+.row.current { background: color-mix(in srgb, var(--accent) 9%, transparent); box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--accent) 55%, transparent); border-radius: 6px; }
+.row.current:hover { background: color-mix(in srgb, var(--accent) 15%, transparent); }
+.viewing { flex: none; font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--accent); border: 1px solid color-mix(in srgb, var(--accent) 60%, transparent); border-radius: 4px; padding: 0 5px; }
 .stripe { background: var(--working); }
 .row[data-status="needs_approval"] .stripe { background: var(--approval); }
 .row[data-status="error"] .stripe { background: var(--error); }
@@ -102,7 +105,7 @@ kbd { font-family: var(--font-data); font-size: 11px; border: 1px solid var(--li
   <header>
     <h1>Session Inbox</h1>
     <span class="summary" id="summary">Loading…</span>
-    <button id="openNext" type="button" title="Open the session that has waited longest (⌥⌘K)">Open next</button>
+    <button id="openNext" type="button" title="Open the next session waiting for you (⌥⌘K from anywhere)">Open next</button>
   </header>
 
   <div class="banner" id="gate" hidden>
@@ -192,7 +195,7 @@ while True:
             sessions.append(cache[p][1])
         except Exception:
             pass
-    if now - dts > 5:
+    if now - dts >= 0.9:
         dts = now; nd = {}
         for f in glob.glob(os.path.join(R, "*", "*", "local_*.json")):
             try:
@@ -201,7 +204,7 @@ while True:
                 if cache.get(k, (None,))[0] != m:
                     with open(f) as fh:
                         r = json.load(fh)
-                    cache[k] = (m, {"title": r.get("title"), "archived": bool(r.get("isArchived")), "cli": r.get("cliSessionId")})
+                    cache[k] = (m, {"title": r.get("title"), "archived": bool(r.get("isArchived")), "cli": r.get("cliSessionId"), "focused": r.get("lastFocusedAt") if isinstance(r.get("lastFocusedAt"), (int, float)) else 0})
                 nd[os.path.basename(f)[:-5]] = cache[k][1]
             except Exception:
                 pass
@@ -312,6 +315,21 @@ function view() {
   return out;
 }
 
+// ---------- the session open in Claude ----------
+// The app stamps lastFocusedAt on a session record the moment it's shown, so
+// the newest stamp is the one in view. Right after we open one ourselves, trust
+// that for a few seconds until the watcher sees the new stamp.
+let pendingCurrent = null; // {id, at}
+const rowKey = (s) => s.desktop_id || "sid:" + s.session_id; // terminal rows have no desktop id
+let exampleCurrent = "local_example0002";
+function currentId() {
+  if (exampleMode) return exampleCurrent;
+  let best = "", bestAt = 0;
+  for (const [id, d] of Object.entries(snapshot.desktop)) if (d && d.focused > bestAt) { best = id; bestAt = d.focused; }
+  if (pendingCurrent && Date.now() - pendingCurrent.at < 4000 && pendingCurrent.at > bestAt) return pendingCurrent.id;
+  return best;
+}
+
 // ---------- opening sessions ----------
 function linkFor(s) {
   if (s.desktop_id && ID_RE.test(s.desktop_id)) {
@@ -327,23 +345,30 @@ function runOpen(url) {
   p.on("error", (e) => toast("Couldn't open the Claude app: " + e.message));
 }
 async function openSession(s) {
-  if (exampleMode) { toast("Example row. Install the app to open your own sessions."); return; }
+  if (exampleMode) { exampleCurrent = s.desktop_id; render(); toast("Example row. Install the app to open your own sessions."); return; }
   const url = linkFor(s);
-  if (url) { runOpen(url); return; }
+  if (url) { runOpen(url); pendingCurrent = { id: s.desktop_id, at: Date.now() }; render(); return; }
   // Not a desktop-app session (terminal CLI, or not mapped yet).
+  pendingCurrent = { id: rowKey(s), at: Date.now() };
   const cmd = "cd " + JSON.stringify(s.cwd || "~") + " && claude --resume " + s.session_id;
-  try { await navigator.clipboard.writeText(cmd); toast("Started in a terminal, not the Claude app. A resume command is copied: paste it into Terminal, or click Hide to drop this row.", 6000); }
-  catch { toast("Started in a terminal, not the Claude app. Resume it there with: claude --resume " + s.session_id + ", or click Hide to drop this row.", 6000); }
+  try { await navigator.clipboard.writeText(cmd); toast("Started in a terminal, not the Claude app. A resume command is copied: paste it into Terminal, or click Done to drop this row.", 6000); }
+  catch { toast("Started in a terminal, not the Claude app. Resume it there with: claude --resume " + s.session_id + ", or click Done to drop this row.", 6000); }
 }
+// Each press moves one step down "Waiting for you", starting after the session
+// in view, so repeated presses walk the list (wrapping to the top).
 function openNext() {
-  const v = view();
-  if (v.attention.length) openSession(v.attention[0]);
+  const list = view().attention;
+  const cur = currentId();
+  const i = list.findIndex((s) => rowKey(s) === cur);
+  if (list.length) openSession(list[(i + 1) % list.length]);
   else if (!exampleMode) { runOpen("claude://code/needs-input"); }
 }
 
 // ---------- rendering ----------
-function rowEl(s, now, list = "") {
+function rowEl(s, now, list = "", cur = "") {
   const r = el("div", "row");
+  const isCur = !!cur && rowKey(s) === cur;
+  if (isCur) { r.classList.add("current"); r.setAttribute("aria-current", "true"); }
   r.setAttribute("role", "listitem");
   r.tabIndex = 0;
   r.dataset.status = s.status;
@@ -351,6 +376,7 @@ function rowEl(s, now, list = "") {
   const body = el("div", "body");
   const l1 = el("div", "line1");
   l1.append(el("span", "chip", LABEL[s.status] || s.status), el("span", "title", s.title));
+  if (isCur) { const b = el("span", "viewing", "Viewing"); b.title = "The session open in Claude right now"; l1.append(b); }
   body.append(l1);
   const meta = [s.project, s.git_branch].filter(Boolean).join(" · ") + (s.desktop_id ? "" : "  (terminal)");
   body.append(el("div", "meta", meta || s.cwd || ""));
@@ -385,17 +411,18 @@ let lastTraySig = "";
 function render() {
   const now = Date.now();
   const v = view();
+  const cur = currentId();
   const nA = v.attention.filter((s) => s.status === "needs_approval").length;
   const n = v.attention.length;
   $("summary").textContent = exampleMode ? "Example data"
     : n === 0 ? "All clear" : `${n} waiting${nA ? ` · ${nA} need${nA === 1 ? "s" : ""} approval` : ""}`;
-  $("queue").replaceChildren(...v.attention.map((s) => rowEl(s, now)));
+  $("queue").replaceChildren(...v.attention.map((s) => rowEl(s, now, "", cur)));
   $("empty").hidden = n > 0;
   $("queueLabel").hidden = n === 0;
-  $("working").replaceChildren(...v.working.map((s) => rowEl(s, now)));
+  $("working").replaceChildren(...v.working.map((s) => rowEl(s, now, "", cur)));
   $("workingLabel").textContent = `Working (${v.working.length})`;
   $("workingBox").hidden = v.working.length === 0;
-  $("later").replaceChildren(...v.later.map((s) => rowEl(s, now, "later")));
+  $("later").replaceChildren(...v.later.map((s) => rowEl(s, now, "later", cur)));
   $("laterLabel").textContent = `Later (${v.later.length})`;
   $("laterBox").hidden = v.later.length === 0;
   if (!exampleMode && snapshot.sessions.length) pruneMarks();
