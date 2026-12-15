@@ -178,8 +178,23 @@ def alive(p):
         return True
     except Exception:
         return False
+D = os.path.join(H, ".claude", "attention", "demo.json")
 while True:
     now = time.time()
+    if os.path.exists(D):
+        # Demo mode, for screenshots: show made-up sessions from demo.json.
+        try:
+            with open(D) as f:
+                snap = json.load(f)
+            snap["demo"] = True
+            out = json.dumps(snap, sort_keys=True)
+            if out != last:
+                last = out; beat = now
+                sys.stdout.write(out + "\n"); sys.stdout.flush()
+        except Exception:
+            pass
+        time.sleep(0.3)
+        continue
     sessions = []
     try:
         names = [n for n in os.listdir(S) if n.endswith(".json")]
@@ -289,7 +304,8 @@ function view() {
     if (d && d.archived) continue;
     if (s.desktop_id && snapshot.deskScanned && !d && Object.keys(snapshot.desktop).length) continue; // deleted in the app
     const updated = Date.parse(s.updated) || 0;
-    const mark = marks[s.session_id] && marks[s.session_id].at === markKey(s) && s.status !== "working" ? marks[s.session_id].k : "";
+    const mark = snapshot.demo ? ((snapshot.marks || {})[s.session_id] || "")
+      : marks[s.session_id] && marks[s.session_id].at === markKey(s) && s.status !== "working" ? marks[s.session_id].k : "";
     if (mark === "done") continue;
     if (mark === "later" && (s.status in PRIORITY || s.status === "background")) {
       // Later rows don't expire: they're the "come back to this" list.
@@ -347,6 +363,7 @@ function runOpen(url) {
 async function openSession(s) {
   if (exampleMode) { exampleCurrent = s.desktop_id; render(); toast("Example row. Install the app to open your own sessions."); return; }
   const url = linkFor(s);
+  if (snapshot.demo) { pendingCurrent = { id: rowKey(s), at: Date.now() }; render(); return; }
   if (url) { runOpen(url); pendingCurrent = { id: s.desktop_id, at: Date.now() }; render(); return; }
   // Not a desktop-app session (terminal CLI, or not mapped yet).
   pendingCurrent = { id: rowKey(s), at: Date.now() };
@@ -425,10 +442,10 @@ function render() {
   $("later").replaceChildren(...v.later.map((s) => rowEl(s, now, "later", cur)));
   $("laterLabel").textContent = `Later (${v.later.length})`;
   $("laterBox").hidden = v.later.length === 0;
-  if (!exampleMode && snapshot.sessions.length) pruneMarks();
+  if (!exampleMode && !snapshot.demo && snapshot.sessions.length) pruneMarks();
   $("openNext").disabled = n === 0;
   renderDiag();
-  if (!exampleMode) { updateTray(v, n, nA, now); maybeNotify(v, now); }
+  if (!exampleMode) { updateTray(v, n, nA, now); if (!snapshot.demo) maybeNotify(v, now); }
 }
 
 function renderDiag() {

@@ -2,6 +2,14 @@
 
 See which Claude Code sessions in the Claude desktop app are waiting for you, and jump to one with a click. Mac only.
 
+<p align="center"><img src="docs/demo.gif" width="440" alt="Session Inbox: sessions move from Working to Waiting for you, approval requests go to the top, ⌥⌘K steps through waiting sessions, Later and Done clear rows"></p>
+
+| Waiting for you | ⌥⌘K from any app | Later list |
+|---|---|---|
+| <img src="docs/inbox.png" alt="Inbox with an approval request on top and three waiting sessions"> | <img src="docs/hotkey.png" alt="The session in view is marked Viewing"> | <img src="docs/later.png" alt="A session parked in the Later list"> |
+
+All sessions in these images are made up (see Demo mode below).
+
 ```
 desktop Code sessions ──plugin hooks──▶ bin/attn-hook ──▶ ~/.claude/attention/sessions/<id>.json ──▶ Session Inbox app (menu bar)
                                                                                               └──▶ SwiftBar plugin (fallback)
@@ -47,6 +55,10 @@ You need macOS, the Claude desktop app, and Python 3.9 or newer (`/usr/bin/pytho
 - **Notifications** fire when a session has been waiting for 20 s (change this in Settings), so you aren't pinged while you're already in it. Several at once become one notification.
 - **Settings and diagnostics:** notification delay, hide-after hours (12 h by default), link format, Claude app version, hook installed, watcher status, permissions.
 - **Terminal CLI sessions** show too, marked `(terminal)`. Clicking one copies a `claude --resume` command.
+
+## Demo mode
+
+To show the app without your real sessions (for screenshots or a talk), write made-up sessions to `~/.claude/attention/demo.json`, in the same shape the app's watcher prints: `{"sessions": [...], "desktop": {...}, "alive": [...], "marks": {"<session_id>": "later" | "done"}}`. While the file exists, the app shows only its contents and sends no notifications. Delete the file to go back to your real sessions.
 
 ## Verify it works
 
