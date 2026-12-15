@@ -15,12 +15,14 @@ This repo is a Claude Code plugin (`session-inbox`) and its own plugin marketpla
 | `hooks/hooks.json` | Registers `bin/attn-hook` for the 8 events it tracks |
 | `bin/attn-hook` | Hook script: stdlib Python 3.9+, no network, ~40 ms per event, always exits 0 |
 | `skills/session-inbox/` | `/session-inbox`: guided setup, checks and troubleshooting |
-| `session-inbox.html` | Source of the Session Inbox app |
+| `session-inbox.html` | Source of the Session Inbox app. `/session-inbox` publishes it as a private artifact in your own claude.ai account |
 | `swiftbar/attn.2s.py` | Optional SwiftBar plugin reading the same folder |
 | `uninstall.sh` | Removes the pre-plugin manual hook from `~/.claude/settings.json` |
 | `FINDINGS.md` | What was verified, and how |
 
 ## Setup (about 2 minutes)
+
+You need macOS, the Claude desktop app, and Python 3.9 or newer (`/usr/bin/python3` comes with the Xcode Command Line Tools).
 
 1. **Install the plugin.** In any Claude Code session:
    ```
@@ -28,13 +30,13 @@ This repo is a Claude Code plugin (`session-inbox`) and its own plugin marketpla
    ```
    On Claude Code older than 2.1.275, use two steps: `/plugin marketplace add bluzername/session-inbox`, then `/plugin install session-inbox@session-inbox`.
    Sessions you start (or resume) after this are tracked. Already-running sessions are picked up the next time their process restarts.
-2. **Run `/session-inbox`** in a new session. Claude checks Python and the hooks, then walks you through the app.
-3. **Install the app:** open the Session Inbox artifact link in the Claude desktop app, click **Install as app**, open **Session Inbox** from `~/Applications/Claude Apps/` and click **Allow access**. It asks for full access (to read `~/.claude/attention` and run `/usr/bin/open`), the menu bar item, notifications and shortcuts.
+2. **Run `/session-inbox`** in a new Code session in the Claude desktop app. Claude checks Python and the hooks, then publishes the app from `session-inbox.html` as a private artifact in your own claude.ai account and gives you its link.
+3. **Install the app:** open that link in the Claude desktop app, click **Install as app**, open **Session Inbox** from `~/Applications/Claude Apps/` and click **Allow access**. It asks for full access (to read `~/.claude/attention` and run `/usr/bin/open`), the menu bar item, notifications and shortcuts.
 4. **Optional:** ask `/session-inbox` to start Claude and the app at login, or to set up SwiftBar instead of the app.
 
-When a new version of the app is published, it shows "This app has a new version". Click **Reload**.
+**To update the app** after a plugin update, ask `/session-inbox` to update the app. It republishes your copy, and the app shows "This app has a new version". Click **Reload**.
 
-**If the app says full access is unavailable:** the claude.ai organization has "Allow artifact apps full access to the computer" turned off.
+**If the app says full access is unavailable:** your claude.ai organization has "Allow artifact apps full access to the computer" turned off. Ask an org admin to turn it on, or use the SwiftBar fallback (ask `/session-inbox`).
 
 ## Using it
 

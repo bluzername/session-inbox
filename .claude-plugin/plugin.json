@@ -1,8 +1,19 @@
 {
   "name": "session-inbox",
   "displayName": "Session Inbox",
-  "version": "0.1.4",
+  "version": "0.2.0",
   "description": "See which Claude desktop Code sessions are waiting for you (finished, asking for approval, or errored) and jump to one with a click. Hooks record session state to ~/.claude/attention; the Session Inbox app and an optional SwiftBar plugin show it in the menu bar.",
-  "author": { "name": "Evyatar Bluzer" },
-  "keywords": ["sessions", "menu-bar", "notifications", "desktop", "macos"]
+  "author": {
+    "name": "Evyatar Bluzer"
+  },
+  "keywords": [
+    "sessions",
+    "menu-bar",
+    "notifications",
+    "desktop",
+    "macos"
+  ],
+  "homepage": "https://github.com/bluzername/session-inbox",
+  "repository": "https://github.com/bluzername/session-inbox",
+  "license": "MIT"
 }

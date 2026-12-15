@@ -7,18 +7,21 @@ description: Set up, check or troubleshoot Session Inbox, the menu-bar inbox of 
 
 The plugin's hooks write one JSON file per session to `~/.claude/attention/sessions/` (status `working`, `background`, `waiting`, `needs_approval` or `error`; `background` means the turn ended but a background job Claude started is still running, so it shows under Working). The **Session Inbox app** (a Claude artifact installed as a Mac app) reads that folder and shows the waiting sessions in the menu bar and its window. Clicking a row opens that session in Claude.
 
-
 Mac only. It depends on undocumented Claude internals (`claude://` routes, the desktop app's session records), so a Claude update can break it.
 
 ## Setup: run these checks in order, fix what fails, then report
 
+`<plugin root>` (also written `<plugin>`) is the folder two levels above this SKILL.md, the one that holds `bin/attn-hook`.
+
 1. **Python.** Run `python3 --version`. It needs 3.9 or newer. On macOS, `/usr/bin/python3` exists only once the Command Line Tools are installed. If it's missing, tell the user to run `xcode-select --install` themselves (it opens a system installer) or `brew install python`. Until then the hooks do nothing (they never block a session).
 2. **Hooks are firing.** The user has just sent you a prompt, so this session should already have a file. Check `ls -t ~/.claude/attention/sessions/ | head` and `grep -l "$CLAUDE_SESSION_ID" ~/.claude/attention/sessions/*.json` if that variable is set; otherwise look for a file whose `cwd` is this project, modified in the last minute. If there is none: confirm the plugin is enabled (`claude plugin list`) and that `python3 -I -S <plugin>/bin/attn-hook < /dev/null; echo $?` prints `0`.
 3. **Old manual install.** If `~/.claude/settings.json` has a hook command containing `/.claude/attention/attn-hook`, it's a leftover from before the plugin existed, and events now run twice. Offer to remove it with the plugin's `uninstall.sh` (it backs up `settings.json` and removes only those entries; it does not touch `~/.claude/attention`).
-4. **The app.** Tell the user to:
-   1. Open the Session Inbox artifact link in the Claude desktop app.
-   2. Choose **Install as app** (the button on the page, or Share → Install as app).
-   3. Open **Session Inbox** from `~/Applications/Claude Apps/` and click **Allow access**, then approve full access, the menu bar item, notifications and shortcuts.
+4. **The app.** Each user runs a private copy of the app in their own claude.ai account, published from this plugin's `session-inbox.html`. If `~/.claude/attention/app.json` has a `slug` and `~/Applications/Claude Apps/Session Inbox.app` exists, the app is installed: skip to step 5 unless the user asked to update it.
+   1. Read `<plugin root>/session-inbox.html` in full (it is this plugin's own file).
+   2. **New install:** publish it with the claude-artifacts `publish_files` tool: `files: [{as: "index.html", path: "<plugin root>/session-inbox.html"}]`, `title: "Session Inbox"`, `icon: "Mailbox"`. It starts private to the user. Then call `declare_capabilities` with the returned slug, the returned version as `base_version`, and `capabilities: {"desktop": {}}`. The app does not work without this declaration. Write `{"slug": "<slug>", "url": "<url>"}` to `~/.claude/attention/app.json`.
+   3. **Update:** read the slug from `~/.claude/attention/app.json`, get the live version with `get_artifact`, and call `publish_files` with that `slug`, `base_version` and the same `files`. The declaration carries forward. Tell the user to click **Reload** in the app.
+   4. If the claude-artifacts tools are not in this session, tell the user to run `/session-inbox` again in a Code session of the Claude desktop app, which has them.
+   5. Tell the user to open the URL in the Claude desktop app, choose **Install as app** (the button on the page, or Share → Install as app), open **Session Inbox** from `~/Applications/Claude Apps/` and click **Allow access**, then approve full access, the menu bar item, notifications and shortcuts.
 
    If the app says full access is **unavailable**, their claude.ai organization has "Allow artifact apps full access to the computer" turned off. An org admin must enable it. Meanwhile, offer SwiftBar (below).
 5. **Optional: start at login.** Only on the user's yes (it changes a system setting), add Claude and the app as Login Items:
