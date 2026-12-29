@@ -1,0 +1,289 @@
+#!/usr/bin/env python3
+"""todo: the to-do list behind Session Inbox. The only writer of ~/.claude/attention/todos/.
+
+One JSON file per item. Claude (the /todo skill, or your own commands) and the
+Session Inbox app both change items through this script, under one lock, so
+they can't overwrite each other.
+
+  todo list [--all] [--json]        open and later items; --all adds items done in the last 30 days
+  todo add TITLE [--type decide|do|handoff] [--why TEXT] [--project NAME] [--cwd DIR]
+           [--session ID] [--url https://...] [--due YYYY-MM-DD] [--priority 1|2|3] [--prompt TEXT]
+  todo done|later|reopen ID...      ID may be shortened if it stays unique
+  todo apply [--source NAME]        batch from stdin: {"add": [{...}], "update": [{"id": ..., ...}]}
+
+`apply` is for automatic runs: it skips items that already exist (also ones you
+finished in the last 30 days) and can't change an item's status, so it never
+closes or reopens anything. Rules: stdlib only, no network, Python 3.9+.
+"""
+import argparse
+import contextlib
+import datetime
+import fcntl
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import sys
+import time
+import unicodedata
+import uuid
+
+BASE = os.environ.get("SESSION_INBOX_HOME") or os.path.join(os.path.expanduser("~"), ".claude", "attention")
+TODOS = os.path.join(BASE, "todos")
+TYPES = ("decide", "do", "handoff")
+KEEP_DONE_DAYS = 30
+LIMITS = {"title": 140, "why": 400, "project": 80, "cwd": 500, "session_id": 100, "url": 1000, "prompt": 4000}
+FIELDS = ("type", "title", "why", "project", "cwd", "session_id", "url", "due", "priority", "prompt")
+ID_RE = re.compile(r"^[0-9a-f]{8}$")
+
+
+class Problem(Exception):
+    pass
+
+
+def now_iso():
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def age_days(iso):
+    try:
+        t = datetime.datetime.strptime(iso, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc)
+        return (datetime.datetime.now(datetime.timezone.utc) - t).total_seconds() / 86400
+    except (TypeError, ValueError):
+        return 0
+
+
+def title_key(title):
+    """Same words in the same order = same item, whatever the case and punctuation."""
+    return " ".join(re.findall(r"\w+", unicodedata.normalize("NFKC", title).casefold()))
+
+
+@contextlib.contextmanager
+def locked():
+    os.makedirs(TODOS, exist_ok=True)
+    with open(os.path.join(TODOS, ".lock"), "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+
+
+def load():
+    items = []
+    try:
+        names = os.listdir(TODOS)
+    except OSError:
+        return items
+    for n in names:
+        if not (n.endswith(".json") and ID_RE.match(n[:-5])):
+            continue
+        try:
+            with open(os.path.join(TODOS, n)) as f:
+                it = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if isinstance(it, dict) and it.get("id") == n[:-5]:
+            items.append(it)
+    return items
+
+
+def save(it):
+    path = os.path.join(TODOS, it["id"] + ".json")
+    tmp = "%s.tmp.%d" % (path, os.getpid())
+    with open(tmp, "w") as f:
+        json.dump(it, f, ensure_ascii=False, indent=1)
+    os.replace(tmp, path)
+
+
+def prune(items):
+    """Drop files of items finished long ago."""
+    for it in items:
+        if it.get("status") == "done" and age_days(it.get("updated")) > KEEP_DONE_DAYS:
+            with contextlib.suppress(OSError):
+                os.remove(os.path.join(TODOS, it["id"] + ".json"))
+
+
+def find_desktop(session_id):
+    """Desktop-app id for a CLI session id, with the hook's own lookup."""
+    try:
+        sys.dont_write_bytecode = True
+        path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "attn-hook")
+        loader = importlib.machinery.SourceFileLoader("attn_hook", path)
+        mod = importlib.util.module_from_spec(importlib.util.spec_from_loader("attn_hook", loader))
+        loader.exec_module(mod)
+        return mod.find_desktop(session_id)[0]
+    except Exception:
+        return None
+
+
+def check(raw, partial=False):
+    """Validate the fields of one item. Raises Problem with a readable reason."""
+    if not isinstance(raw, dict):
+        raise Problem("an item must be a JSON object")
+    unknown = set(raw) - set(FIELDS) - {"id"}
+    if unknown:
+        raise Problem("unknown field: " + ", ".join(sorted(unknown)))
+    out = {}
+    for k in FIELDS:
+        v = raw.get(k)
+        if v is None:
+            continue
+        if k == "priority":
+            if v not in (1, 2, 3) or isinstance(v, bool):
+                raise Problem("priority must be 1, 2 or 3")
+            out[k] = v
+            continue
+        if not isinstance(v, str):
+            raise Problem(k + " must be text")
+        v = v.strip() if k == "prompt" else " ".join(v.split())
+        if k in LIMITS and len(v) > LIMITS[k]:
+            raise Problem("%s is longer than %d characters" % (k, LIMITS[k]))
+        out[k] = v
+    if "type" in out and out["type"] not in TYPES:
+        raise Problem("type must be one of: " + ", ".join(TYPES))
+    if out.get("url") and not re.match(r"^https://[^\s/]+", out["url"]):
+        raise Problem("url must start with https://")
+    if out.get("session_id") and not re.match(r"^[A-Za-z0-9_-]+$", out["session_id"]):
+        raise Problem("session_id has characters that are not allowed")
+    if out.get("due"):
+        try:
+            if datetime.date.fromisoformat(out["due"]).isoformat() != out["due"]:
+                raise ValueError
+        except ValueError:
+            raise Problem("due must be a date like 2026-01-31")
+    if ("title" in out or not partial) and not title_key(out.get("title", "")):
+        raise Problem("title is missing")
+    return out
+
+
+def new_item(fields, source):
+    t = now_iso()
+    it = {"id": uuid.uuid4().hex[:8], "type": "do", "priority": 2, **fields,
+          "status": "open", "source": source, "created": t, "updated": t}
+    if it.get("cwd") and not it.get("project"):
+        it["project"] = os.path.basename(it["cwd"].rstrip("/"))
+    if it.get("session_id"):
+        it["desktop_id"] = find_desktop(it["session_id"])
+    return it
+
+
+def add_item(items, fields, source):
+    key = title_key(fields["title"])
+    for it in items:
+        if title_key(it.get("title", "")) == key:
+            return it, False
+    it = new_item(fields, source)
+    save(it)
+    items.append(it)
+    return it, True
+
+
+def resolve(items, ref):
+    hits = [it for it in items if it["id"].startswith(ref)] if re.match(r"^[0-9a-f]{2,8}$", ref) else []
+    if len(hits) != 1:
+        raise Problem(("no item with id " if not hits else "more than one item starts with ") + ref)
+    return hits[0]
+
+
+def order(it):
+    return (it.get("status") != "open", it.get("due") or "9999", it.get("priority", 2), it.get("created", ""))
+
+
+def show(items):
+    for it in items:
+        extra = [it.get("project"), "due " + it["due"] if it.get("due") else None,
+                 it["status"] if it["status"] != "open" else None]
+        print("%s  [%s] %s" % (it["id"], it["type"], it["title"]) + "".join("  · " + e for e in extra if e))
+        if it.get("why"):
+            print("          " + it["why"])
+
+
+def cmd_apply(args):
+    try:
+        batch = json.load(sys.stdin)
+    except ValueError as e:
+        raise Problem("stdin is not valid JSON: %s" % e)
+    if not isinstance(batch, dict) or set(batch) - {"add", "update"} or not all(isinstance(v, list) for v in batch.values()):
+        raise Problem('expected {"add": [...], "update": [...]}')
+    # Check everything first, so a bad item can't leave half a batch behind.
+    adds = [check(a) for a in batch.get("add", [])]
+    res = {"added": [], "updated": [], "skipped": []}
+    with locked():
+        items = load()
+        ups = []
+        for u in batch.get("update", []):
+            fields = check(u, partial=True)
+            ups.append((resolve(items, str(u.get("id") or "")), fields))
+        prune(items)
+        for it, fields in ups:
+            if it["status"] == "done":
+                res["skipped"].append({"id": it["id"], "title": it["title"], "reason": "already done"})
+                continue
+            if "session_id" in fields and fields["session_id"] != it.get("session_id"):
+                fields["desktop_id"] = find_desktop(fields["session_id"])
+            it.update(fields)
+            it["updated"] = now_iso()
+            save(it)
+            res["updated"].append({"id": it["id"], "title": it["title"]})
+        for fields in adds:
+            it, created = add_item(items, fields, args.source)
+            entry = {"id": it["id"], "title": it["title"]}
+            if created:
+                res["added"].append(entry)
+            else:
+                res["skipped"].append({**entry, "reason": "exists, status " + it["status"]})
+    print(json.dumps(res, ensure_ascii=False, indent=1))
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="todo", description="The to-do list behind Session Inbox.")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("list")
+    p.add_argument("--all", action="store_true")
+    p.add_argument("--json", action="store_true")
+    p = sub.add_parser("add")
+    p.add_argument("title")
+    p.add_argument("--type", default="do")
+    p.add_argument("--priority", type=int, default=2)
+    p.add_argument("--session", dest="session_id")
+    p.add_argument("--source", default="user")
+    for k in ("why", "project", "cwd", "url", "due", "prompt"):
+        p.add_argument("--" + k)
+    for name in ("done", "later", "reopen"):
+        sub.add_parser(name).add_argument("ids", nargs="+")
+    p = sub.add_parser("apply")
+    p.add_argument("--source", default="auto")
+    args = ap.parse_args(argv)
+
+    if args.cmd == "apply":
+        cmd_apply(args)
+    elif args.cmd == "list":
+        items = [it for it in load() if it.get("status") != "done"
+                 or (args.all and age_days(it.get("updated")) <= KEEP_DONE_DAYS)]
+        items.sort(key=order)
+        if args.json:
+            print(json.dumps(items, ensure_ascii=False, indent=1))
+        elif items:
+            show(items)
+        else:
+            print("The to-do list is empty.")
+    elif args.cmd == "add":
+        fields = check({k: getattr(args, k) for k in FIELDS})
+        with locked():
+            it, created = add_item(load(), fields, args.source)
+        print(("Added " if created else "Already on the list (%s): " % it["status"]) + it["id"] + "  " + it["title"])
+    else:
+        with locked():
+            items = load()
+            for it in [resolve(items, r) for r in args.ids]:
+                it["status"] = "open" if args.cmd == "reopen" else args.cmd
+                it["updated"] = now_iso()
+                save(it)
+                print("%s: %s  %s" % (it["status"], it["id"], it["title"]))
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Problem as e:
+        print("todo: %s" % e, file=sys.stderr)
+        sys.exit(1)

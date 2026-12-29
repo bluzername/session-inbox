@@ -39,6 +39,7 @@ Finish by saying what works and what the user still has to click.
 
 - Menu bar: the count of sessions waiting. The icon turns red when one needs approval. Click a row to open the session.
 - ⌥⌘J shows the window. ⌥⌘K, from any app, opens the next session in "Waiting for you"; press it again to step down the list. The session open in Claude is highlighted with a "Viewing" tag.
+- **To do** lists what the user must act on. The `/todo` skill and automatic runs fill it through `bin/todo`. If its buttons say to update the plugin, the installed plugin is older than the app.
 - Notifications arrive after a session has waited 20 s (configurable in the app's Settings).
 - Rows hide themselves after 12 h of waiting (configurable), when the session is archived in Claude, or when the user clicks **Done**. **Later** parks a row in the Later list (no count, no notifications, no expiry). Both marks hold until the session does something new, and live in the app's local storage on that Mac.
 - When a new version of the app is published, the app shows "This app has a new version". Click **Reload**.
@@ -66,7 +67,7 @@ No notifications or hotkeys in this mode.
 
 1. Uninstall the plugin (`claude plugin uninstall session-inbox`, or from the plugin manager).
 2. Delete `~/Applications/Claude Apps/Session Inbox.app` and its Login Item.
-3. Optionally `rm -rf ~/.claude/attention`.
+3. Optionally `rm -rf ~/.claude/attention`. This also deletes the to-do list: say so first.
 
 ## Rules
 

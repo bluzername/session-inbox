@@ -23,6 +23,8 @@ This repo is a Claude Code plugin (`session-inbox`) and its own plugin marketpla
 | `hooks/hooks.json` | Registers `bin/attn-hook` for the 8 events it tracks |
 | `bin/attn-hook` | Hook script: stdlib Python 3.9+, no network, ~40 ms per event, always exits 0 |
 | `skills/session-inbox/` | `/session-inbox`: guided setup, checks and troubleshooting |
+| `bin/todo` | The to-do list: the only writer of `~/.claude/attention/todos/`. Stdlib Python, no network |
+| `skills/todo/` | `/todo`: show, add, finish and postpone to-do items from any session |
 | `session-inbox.html` | Source of the Session Inbox app. `/session-inbox` publishes it as a private artifact in your own claude.ai account |
 | `swiftbar/attn.2s.py` | Optional SwiftBar plugin reading the same folder |
 | `uninstall.sh` | Removes the pre-plugin manual hook from `~/.claude/settings.json` |
@@ -53,12 +55,14 @@ You need macOS, the Claude desktop app, and Python 3.9 or newer (`/usr/bin/pytho
 - **⌥⌘K**, from any app, opens the next session in "Waiting for you". Press it again to step down the list; it wraps to the top.
 - The session open in Claude right now is highlighted with a **Viewing** tag.
 - **Notifications** fire when a session has been waiting for 20 s (change this in Settings), so you aren't pinged while you're already in it. Several at once become one notification.
+- **To do:** things you must act on, below the waiting sessions. Three types: **Decide** (Claude waits for your answer), **Do** (only you can do it) and **Hand off** (Claude can do it once you start it). Click an item to open the session it came from, or its link. **Done** has an Undo; **Later** moves it to the Later list. To-do items never expire, send no notifications and don't change the menu bar count.
+- **`/todo`** in any session shows the list; `/todo add …` adds to it. A scheduled job can fill it with `bin/todo apply` (see `skills/todo/SKILL.md`), for example a daily review of your sessions.
 - **Settings and diagnostics:** notification delay, hide-after hours (12 h by default), link format, Claude app version, hook installed, watcher status, permissions.
 - **Terminal CLI sessions** show too, marked `(terminal)`. Clicking one copies a `claude --resume` command.
 
 ## Demo mode
 
-To show the app without your real sessions (for screenshots or a talk), write made-up sessions to `~/.claude/attention/demo.json`, in the same shape the app's watcher prints: `{"sessions": [...], "desktop": {...}, "alive": [...], "marks": {"<session_id>": "later" | "done"}}`. While the file exists, the app shows only its contents and sends no notifications. Delete the file to go back to your real sessions.
+To show the app without your real sessions (for screenshots or a talk), write made-up sessions to `~/.claude/attention/demo.json`, in the same shape the app's watcher prints: `{"sessions": [...], "desktop": {...}, "alive": [...], "marks": {"<session_id>": "later" | "done"}, "todos": [...]}`. While the file exists, the app shows only its contents and sends no notifications. Delete the file to go back to your real sessions.
 
 ## Verify it works
 
@@ -83,11 +87,17 @@ Then read `~/.claude/attention/debug.log`. It contains your prompts, so turn it 
 rm ~/.claude/attention/debug ~/.claude/attention/debug.log
 ```
 
+## Tests
+
+```bash
+python3 -m unittest discover tests
+```
+
 ## Uninstall
 
 1. `/plugin uninstall session-inbox`
 2. Delete `~/Applications/Claude Apps/Session Inbox.app` and its Login Item, if you added one.
-3. Optionally `rm -rf ~/.claude/attention`.
+3. Optionally `rm -rf ~/.claude/attention`. This also deletes your to-do list.
 
 If you set this up before the plugin existed (with `install.sh`), run `./uninstall.sh` once: it removes only those old hook entries from `settings.json` (backup first), so events don't run twice.
 

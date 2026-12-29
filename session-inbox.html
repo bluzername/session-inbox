@@ -49,6 +49,7 @@ button { font: inherit; color: inherit; background: none; border: 1px solid var(
 button:hover { background: var(--hover); }
 button:focus-visible, .row:focus-visible, summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+[hidden] { display: none !important; }
 .banner { border: 1px solid var(--line); background: var(--surface); border-radius: 8px; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; }
 .banner p { margin: 0; color: var(--muted); }
 .banner .actions { display: flex; gap: 8px; flex-wrap: wrap; }
@@ -84,6 +85,16 @@ button.primary { background: var(--accent); border-color: var(--accent); color: 
 .act:active { transform: translateY(1px); }
 .act.later { --c: var(--later); }
 .act.done { --c: var(--done); }
+.act.open { --c: var(--accent); }
+.row[data-type] .stripe { background: var(--todo); }
+.row[data-type] .chip { color: var(--todo); }
+.row[data-type="decide"] { --todo: var(--waiting); }
+.row[data-type="do"] { --todo: var(--error); }
+.row[data-type="handoff"] { --todo: var(--done); }
+.row[data-type] .title { white-space: normal; }
+.row[data-type] .age.overdue { color: var(--approval); font-weight: 600; }
+.row.static { cursor: default; }
+.toast button { margin-left: 10px; padding: 0 8px; border-color: currentColor; }
 .empty { border: 1px dashed var(--line); border-radius: 8px; padding: 22px 14px; text-align: center; color: var(--muted); }
 .empty strong { display: block; color: var(--fg); font-weight: 500; margin-bottom: 4px; }
 details { border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
@@ -116,6 +127,11 @@ kbd { font-family: var(--font-data); font-size: 11px; border: 1px solid var(--li
   <p class="section-label" id="queueLabel">Waiting for you</p>
   <div class="queue" id="queue" role="list"></div>
   <div class="empty" id="empty" hidden><strong>Nothing is waiting for you</strong>Sessions show up here when they finish a turn or ask for approval.</div>
+
+  <details id="todoBox">
+    <summary><span id="todoLabel">To do (0)</span><span>show</span></summary>
+    <div class="queue" id="todo" role="list"></div>
+  </details>
 
   <details id="workingBox">
     <summary><span id="workingLabel">Working (0)</span><span>show</span></summary>
@@ -170,7 +186,23 @@ import json, os, sys, time, glob
 H = os.path.expanduser("~")
 S = os.path.join(H, ".claude", "attention", "sessions")
 R = os.path.join(H, "Library", "Application Support", "Claude", "claude-code-sessions")
-cache, desk, dts, last, beat = {}, {}, 0, None, 0
+T = os.path.join(H, ".claude", "attention", "todos")
+I = os.path.join(H, ".claude", "plugins", "installed_plugins.json")
+cache, desk, dts, last, beat, cli = {}, {}, 0, None, 0, ""
+def todo_cli():
+    # The plugin's bin/todo makes every change to the to-do list.
+    try:
+        with open(I) as f:
+            plugins = json.load(f)["plugins"]
+        for k, v in plugins.items():
+            if k.startswith("session-inbox@"):
+                for e in v:
+                    c = os.path.join(e["installPath"], "bin", "todo")
+                    if os.path.isfile(c):
+                        return c
+    except Exception:
+        pass
+    return ""
 def alive(p):
     try:
         os.kill(int(p), 0); return True
@@ -210,8 +242,20 @@ while True:
             sessions.append(cache[p][1])
         except Exception:
             pass
+    todos = []
+    for p in glob.glob(os.path.join(T, "*.json")):
+        try:
+            m = os.path.getmtime(p)
+            if cache.get(p, (None,))[0] != m:
+                with open(p) as f:
+                    cache[p] = (m, json.load(f))
+            if cache[p][1].get("status") in ("open", "later"):
+                todos.append(cache[p][1])
+        except Exception:
+            pass
+    todos.sort(key=lambda t: str(t.get("id")))
     if now - dts >= 0.9:
-        dts = now; nd = {}
+        dts = now; nd = {}; cli = todo_cli()
         for f in glob.glob(os.path.join(R, "*", "*", "local_*.json")):
             try:
                 m = os.path.getmtime(f)
@@ -225,7 +269,7 @@ while True:
                 pass
         desk = nd
     pids = sorted({s.get("pid") for s in sessions if isinstance(s.get("pid"), int)})
-    snap = {"sessions": sessions, "desktop": desk, "alive": [p for p in pids if alive(p)], "deskScanned": bool(desk) or os.path.isdir(R)}
+    snap = {"sessions": sessions, "desktop": desk, "alive": [p for p in pids if alive(p)], "todos": todos, "todoCli": cli, "deskScanned": bool(desk) or os.path.isdir(R)}
     out = json.dumps(snap, sort_keys=True)
     if out != last:
         last = out; beat = now
@@ -273,8 +317,13 @@ function fmtAge(ms) {
   return Math.floor(h / 24) + "d " + (h % 24) + "h";
 }
 let toastTimer;
-function toast(text, ms = 2600) {
+function toast(text, ms = 2600, action = null) {
   const t = $("toast"); t.textContent = text; t.hidden = false;
+  if (action) {
+    const b = el("button", "", action.label); b.type = "button";
+    b.addEventListener("click", () => { t.hidden = true; action.fn(); });
+    t.append(b);
+  }
   clearTimeout(toastTimer); toastTimer = setTimeout(() => { t.hidden = true; }, ms);
 }
 function el(tag, cls, text) {
@@ -381,7 +430,94 @@ function openNext() {
   else if (!exampleMode) { runOpen("claude://code/needs-input"); }
 }
 
+// ---------- to-do list ----------
+// Items live in ~/.claude/attention/todos, one file each. The plugin's bin/todo
+// is the only writer; this app shows them and asks it to change their status.
+const TODO_ID_RE = /^[0-9a-f]{8}$/;
+const TODO_LABEL = { decide: "Decide", do: "Do", handoff: "Hand off" };
+const todoPending = new Map(); // id -> {status, at}: shown at once, until the watcher reports the change
+function todoView() {
+  const out = { open: [], later: [] };
+  for (const t of Array.isArray(snapshot.todos) ? snapshot.todos : []) {
+    if (!t || !TODO_ID_RE.test(t.id || "") || !t.title) continue;
+    const p = todoPending.get(t.id);
+    if (p && (p.status === t.status || Date.now() - p.at > 10000)) todoPending.delete(t.id);
+    const status = todoPending.get(t.id)?.status || t.status;
+    if (out[status]) out[status].push(t);
+  }
+  const key = (t) => [t.due || "9999", t.priority || 2, t.created || ""].join("|");
+  for (const l of Object.values(out)) l.sort((a, b) => (key(a) < key(b) ? -1 : 1));
+  return out;
+}
+function setTodo(t, status) {
+  const undo = status === "done" ? { label: "Undo", fn: () => setTodo(t, "open") } : null;
+  if (exampleMode || snapshot.demo) {
+    if (status !== "done" && !snapshot.todos.includes(t)) snapshot.todos.push(t);
+    if (status === "done") snapshot.todos = snapshot.todos.filter((x) => x !== t); else t.status = status;
+    render(); if (undo) toast("Done: " + t.title, 6000, undo);
+    return;
+  }
+  if (!snapshot.todoCli) { toast("Update the session-inbox plugin to change to-do items from here.", 5000); return; }
+  todoPending.set(t.id, { status, at: Date.now() }); render();
+  let err = "";
+  const fail = (m) => { todoPending.delete(t.id); render(); toast("Couldn't change this item: " + m, 5000); };
+  const p = desktop.childProcess.spawn(diag.python, ["-I", "-S", snapshot.todoCli, status === "open" ? "reopen" : status, t.id]);
+  p.stderr.on("data", (d) => { err += d; });
+  p.on("error", (e) => fail(e.message));
+  p.on("exit", (code) => { if (code) fail(err.trim().slice(0, 160) || "exit " + code); else if (undo) toast("Done: " + t.title, 6000, undo); });
+}
+// Where a click goes: "do" items to their link first, the others to their session first.
+function todoTarget(t) {
+  const url = /^https:\/\/[^\s/]+/.test(t.url || "") ? { label: "Open link", go: () => (exampleMode || snapshot.demo ? toast("Example row.") : runOpen(t.url)) } : null;
+  let id = t.desktop_id;
+  if (!id && t.session_id) id = (Object.entries(snapshot.desktop).find(([, d]) => d && d.cli === t.session_id) || [])[0];
+  const session = SID_RE.test(t.session_id || "") ? { label: "Open", go: () => openSession({ desktop_id: id, session_id: t.session_id, cwd: t.cwd }) } : null;
+  return t.type === "do" ? url || session : session || url;
+}
+function dueText(due) {
+  const [y, m, d] = due.split("-").map(Number), n = new Date();
+  const days = Math.round((Date.UTC(y, m - 1, d) - Date.UTC(n.getFullYear(), n.getMonth(), n.getDate())) / 864e5);
+  return { overdue: days < 0, text: days < 0 ? "overdue" : days === 0 ? "due today" : "due " + new Date(y, m - 1, d).toLocaleDateString(undefined, { month: "short", day: "numeric" }) };
+}
+
 // ---------- rendering ----------
+function todoRowEl(t, now, list) {
+  const target = todoTarget(t);
+  const r = el("div", target ? "row" : "row static");
+  r.setAttribute("role", "listitem");
+  r.dataset.type = TODO_LABEL[t.type] ? t.type : "do";
+  r.append(el("div", "stripe"));
+  const body = el("div", "body");
+  const l1 = el("div", "line1");
+  l1.append(el("span", "chip", TODO_LABEL[r.dataset.type]), el("span", "title", t.title));
+  body.append(l1);
+  if (t.why) { const w = el("div", "msg", t.why); w.title = t.why; body.append(w); }
+  const age = Date.parse(t.created) ? fmtAge(now - Date.parse(t.created)) : "";
+  body.append(el("div", "meta", [t.project, age && (age === "now" ? "added now" : "added " + age + " ago")].filter(Boolean).join(" · ")));
+  const side = el("div", "side");
+  const due = /^\d{4}-\d\d-\d\d$/.test(t.due || "") ? dueText(t.due) : null;
+  side.append(el("span", due?.overdue ? "age overdue" : "age", due ? due.text : ""));
+  const acts = el("div", "acts");
+  const act = (label, cls, title, fn) => {
+    const b = el("button", "act " + cls, label); b.type = "button"; b.title = title;
+    b.addEventListener("click", (e) => { e.stopPropagation(); fn(); });
+    b.addEventListener("keydown", (e) => e.stopPropagation());
+    acts.append(b);
+  };
+  if (list === "later") act("Back", "back", "Move back to To do", () => setTodo(t, "open"));
+  else act("Later", "later", "Move to the Later list", () => setTodo(t, "later"));
+  act("Done", "done", "Finish this item", () => setTodo(t, "done"));
+  side.append(acts);
+  r.append(body, side);
+  if (target) {
+    r.tabIndex = 0;
+    r.title = target.label === "Open" ? "Open the session this came from" : t.url;
+    r.addEventListener("click", target.go);
+    r.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); target.go(); } });
+  }
+  return r;
+}
+
 function rowEl(s, now, list = "", cur = "") {
   const r = el("div", "row");
   const isCur = !!cur && rowKey(s) === cur;
@@ -428,24 +564,29 @@ let lastTraySig = "";
 function render() {
   const now = Date.now();
   const v = view();
+  const td = todoView();
   const cur = currentId();
   const nA = v.attention.filter((s) => s.status === "needs_approval").length;
   const n = v.attention.length;
   $("summary").textContent = exampleMode ? "Example data"
-    : n === 0 ? "All clear" : `${n} waiting${nA ? ` · ${nA} need${nA === 1 ? "s" : ""} approval` : ""}`;
+    : [n ? `${n} waiting` : "", nA ? `${nA} need${nA === 1 ? "s" : ""} approval` : "", td.open.length ? `${td.open.length} to do` : ""].filter(Boolean).join(" · ") || "All clear";
   $("queue").replaceChildren(...v.attention.map((s) => rowEl(s, now, "", cur)));
   $("empty").hidden = n > 0;
   $("queueLabel").hidden = n === 0;
   $("working").replaceChildren(...v.working.map((s) => rowEl(s, now, "", cur)));
   $("workingLabel").textContent = `Working (${v.working.length})`;
   $("workingBox").hidden = v.working.length === 0;
-  $("later").replaceChildren(...v.later.map((s) => rowEl(s, now, "later", cur)));
-  $("laterLabel").textContent = `Later (${v.later.length})`;
-  $("laterBox").hidden = v.later.length === 0;
+  const nLater = v.later.length + td.later.length;
+  $("todo").replaceChildren(...td.open.map((t) => todoRowEl(t, now, "")));
+  $("todoLabel").textContent = `To do (${td.open.length})`;
+  $("todoBox").hidden = td.open.length === 0;
+  $("later").replaceChildren(...v.later.map((s) => rowEl(s, now, "later", cur)), ...td.later.map((t) => todoRowEl(t, now, "later")));
+  $("laterLabel").textContent = `Later (${nLater})`;
+  $("laterBox").hidden = nLater === 0;
   if (!exampleMode && !snapshot.demo && snapshot.sessions.length) pruneMarks();
   $("openNext").disabled = n === 0;
   renderDiag();
-  if (!exampleMode) { updateTray(v, n, nA, now); if (!snapshot.demo) maybeNotify(v, now); }
+  if (!exampleMode) { updateTray(v, n, nA, now, td.open); if (!snapshot.demo) maybeNotify(v, now); }
 }
 
 function renderDiag() {
@@ -457,6 +598,7 @@ function renderDiag() {
     ["Watcher", diag.watcher + (diag.python ? ` (${diag.python})` : "")],
     ["Last update", lastData ? new Date(lastData).toLocaleTimeString() : "none yet"],
     ["Tracked sessions", String(snapshot.sessions.length)],
+    ["To-do script", exampleMode || snapshot.todoCli ? snapshot.todoCli || "n/a" : "not found: update the session-inbox plugin"],
     ["Menu bar item", diag.tray],
     ["Shortcuts", diag.shortcuts],
     ["Notifications", diag.notifications],
@@ -488,10 +630,10 @@ function drawTrayIcon(alert) {
   return c.toDataURL("image/png");
 }
 const ICONS = {};
-async function updateTray(v, n, nA, now) {
+async function updateTray(v, n, nA, now, todos) {
   if (!desktop?.tray) return;
   const minute = Math.floor(now / 60000);
-  const sig = JSON.stringify([n, nA, v.attention.map((s) => [s.session_id, s.status, s.title]), v.working.length, v.later.map((s) => s.session_id), minute]);
+  const sig = JSON.stringify([n, nA, v.attention.map((s) => [s.session_id, s.status, s.title]), v.working.length, v.later.map((s) => s.session_id), todos.map((t) => [t.id, t.title]), minute]);
   if (sig === lastTraySig) return;
   lastTraySig = sig;
   const menu = [];
@@ -500,6 +642,10 @@ async function updateTray(v, n, nA, now) {
     menu.push({ label: `${mark}${s.title.slice(0, 60)}  ·  ${s.project || ""}  ·  ${fmtAge(now - s.sinceMs)}`, click: () => openSession(s) });
   }
   if (!v.attention.length) menu.push({ label: "Nothing is waiting for you", enabled: false });
+  if (todos.length) {
+    menu.push({ type: "separator" });
+    menu.push({ label: `To do (${todos.length})`, submenu: todos.slice(0, 15).map((t) => ({ label: `${TODO_LABEL[t.type] || "Do"}:  ${t.title.slice(0, 70)}`, click: () => { const g = todoTarget(t); if (g) g.go(); else desktop.window.show().catch(() => {}); } })) });
+  }
   if (v.working.length) {
     menu.push({ type: "separator" });
     menu.push({ label: `Working (${v.working.length})`, submenu: v.working.slice(0, 15).map((s) => ({ label: `${s.title.slice(0, 60)}  ·  ${fmtAge(now - s.sinceMs)}`, click: () => openSession(s) })) });
@@ -630,9 +776,9 @@ function bindSettings() {
       render();
     });
   }
-  for (const d of [$("workingBox"), $("laterBox"), $("settingsBox")]) {
+  for (const d of [$("todoBox"), $("workingBox"), $("laterBox"), $("settingsBox")]) {
     const key = "open." + d.id;
-    d.open = !!store.get(key, d.id === "laterBox");
+    d.open = !!store.get(key, d.id === "laterBox" || d.id === "todoBox");
     d.addEventListener("toggle", () => { store.set(key, d.open); d.querySelector("summary span:last-child").textContent = d.open ? "hide" : "show"; });
     d.querySelector("summary span:last-child").textContent = d.open ? "hide" : "show";
   }
@@ -654,6 +800,11 @@ function showExamples() {
       { session_id: "ex2", desktop_id: "local_example0002", title: "Fix flaky checkout test", project: "web-shop", git_branch: "main", status: "waiting", since: t(14), updated: t(14), message: "The race was in the cart fixture. Want me to open a PR?" },
       { session_id: "ex3", desktop_id: "local_example0003", title: "Write release notes", project: "docs", git_branch: "", status: "waiting", since: t(41), updated: t(41), message: "Draft is in CHANGELOG.md. Anything to add before I commit?" },
       { session_id: "ex4", desktop_id: "local_example0004", title: "Profile image pipeline", project: "media-svc", git_branch: "perf", status: "working", since: t(6), updated: t(1), message: "" },
+    ],
+    todos: [
+      { id: "00000001", type: "decide", status: "open", title: "Pick the retry limit for the payment queue", why: "Claude measured 3 and 5 retries and waits for your choice.", project: "web-shop", session_id: "ex2", desktop_id: "local_example0002", priority: 1, created: t(200) },
+      { id: "00000002", type: "do", status: "open", title: "Ask the platform team for staging access", why: "The migration test can't run without it.", project: "api-gateway", session_id: "ex1", desktop_id: "local_example0001", priority: 2, created: t(1500) },
+      { id: "00000003", type: "handoff", status: "open", title: "Add the missing tests for image resizing", why: "Two edge cases failed by hand and have no test.", project: "media-svc", session_id: "ex4", desktop_id: "local_example0004", priority: 3, created: t(1500) },
     ],
   };
   render();
